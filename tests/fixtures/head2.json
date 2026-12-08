@@ -1,0 +1,206 @@
+{
+  "prototype_commit": "fbb9fd7",
+  "project_sha256": "9f8834e5bc2bf688065b1de72ed82c3001478ea2abf6f82c6f5dc93d5c846a78",
+  "prompts": [
+    "May said, \"Could the duck come inside",
+    "May said, \"The duck came inside"
+  ],
+  "mask": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    204,
+    185,
+    167,
+    148,
+    130,
+    111,
+    93,
+    74,
+    56,
+    37,
+    19,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "baseline": [
+    {
+      "before": {
+        "text": "?\"\n\nThe duck was so excited. He said",
+        "tokens": [
+          476,
+          198,
+          198,
+          372,
+          276,
+          616,
+          281,
+          349,
+          613,
+          13,
+          314,
+          326
+        ]
+      },
+      "after": {
+        "text": "?\"\n\nThe duck was so excited. He said",
+        "tokens": [
+          476,
+          198,
+          198,
+          372,
+          276,
+          616,
+          281,
+          349,
+          613,
+          13,
+          314,
+          326
+        ]
+      }
+    },
+    {
+      "before": {
+        "text": " and I can't find it.\"\n\nThe duck",
+        "tokens": [
+          264,
+          334,
+          470,
+          422,
+          637,
+          303,
+          414,
+          198,
+          198,
+          372,
+          276,
+          616
+        ]
+      },
+      "after": {
+        "text": " and I can't find it.\"\n\nThe duck",
+        "tokens": [
+          264,
+          334,
+          470,
+          422,
+          637,
+          303,
+          414,
+          198,
+          198,
+          372,
+          276,
+          616
+        ]
+      }
+    }
+  ],
+  "painted": [
+    {
+      "before": {
+        "text": "?\"\n\nThe duck was so excited. He said",
+        "tokens": [
+          476,
+          198,
+          198,
+          372,
+          276,
+          616,
+          281,
+          349,
+          613,
+          13,
+          314,
+          326
+        ]
+      },
+      "after": {
+        "text": " and get the duck?\"\n\nThe duck was",
+        "tokens": [
+          264,
+          602,
+          262,
+          276,
+          616,
+          476,
+          198,
+          198,
+          372,
+          276,
+          616,
+          281
+        ]
+      }
+    },
+    {
+      "before": {
+        "text": " and I can't find it.\"\n\nThe duck",
+        "tokens": [
+          264,
+          334,
+          470,
+          422,
+          637,
+          303,
+          414,
+          198,
+          198,
+          372,
+          276,
+          616
+        ]
+      },
+      "after": {
+        "text": " and I'm going to catch it!\"\n\nThe",
+        "tokens": [
+          264,
+          334,
+          784,
+          955,
+          265,
+          700,
+          374,
+          303,
+          423,
+          198,
+          198,
+          372
+        ]
+      }
+    }
+  ]
+}
