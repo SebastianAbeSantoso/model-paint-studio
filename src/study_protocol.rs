@@ -82,30 +82,31 @@ impl Task {
         }
     }
 
-    // Both experts are ten-symbol permutations, with identical parameter and row counts.
-    pub fn rule(self) -> (&'static str, i8, i8) {
+    // Each variant has two five-symbol input categories and two distinct outputs per expert.
+    // Contiguous and interleaved variants differ in where those rows appear in the editor.
+    pub fn rule(self) -> (&'static str, [[char; 2]; 2]) {
         match self {
-            Self::S1 => ("aeiou", 1, -1),
-            Self::S2 => ("bcdfg", 3, -3),
-            Self::U1 => ("aiucf", -1, 3),
-            Self::U2 => ("eobdg", -3, 1),
+            Self::S1 => ("aeiou", [['a', 'o'], ['u', 'c']]),
+            Self::S2 => ("bcdfg", [['i', 'b'], ['e', 'g']]),
+            Self::U1 => ("aiucf", [['e', 'c'], ['o', 'd']]),
+            Self::U2 => ("eobdg", [['u', 'g'], ['a', 'f']]),
         }
     }
 
     pub fn instructions(self) -> String {
-        let (group, a, b) = self.rule();
+        let (group, [[a_in, a_out], [b_in, b_out]]) = self.rule();
         format!(
-            "Route to A when the previous symbol is in {group}. Route every other previous symbol to B. Shift the last symbol by {a:+} in A and {b:+} in B, wrapping around {ALPHABET}."
+            "Route to A when the previous symbol is in {group}, and to B otherwise. When the last symbol is in {group}, predict {a_in} in A or {b_in} in B. For all other last symbols, predict {a_out} in A or {b_out} in B."
         )
     }
 
     pub fn expected(self, context: Context) -> Answer {
-        let (group, a, b) = self.rule();
-        let expert_a = group.contains(symbol(context.0 / SYMBOLS));
-        let shift = if expert_a { a } else { b };
+        let (group, outputs) = self.rule();
+        let expert_b = !group.contains(symbol(context.0 / SYMBOLS));
+        let outside = !group.contains(symbol(context.0 % SYMBOLS));
         Answer {
-            expert: if expert_a { 'A' } else { 'B' },
-            next: shifted(symbol(context.0 % SYMBOLS), shift),
+            expert: if expert_b { 'B' } else { 'A' },
+            next: outputs[usize::from(expert_b)][usize::from(outside)],
         }
     }
 

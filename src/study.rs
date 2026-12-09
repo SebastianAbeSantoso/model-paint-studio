@@ -138,6 +138,8 @@ pub enum Interaction {
 enum Event<'a> {
     SessionStarted {
         order: Option<Order>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        authoring_protocol: Option<&'static str>,
         remix: Option<RemixSource<'a>>,
         started_unix_ms: u128,
         app_version: &'static str,
@@ -347,6 +349,7 @@ impl Session {
         };
         session.append(Event::SessionStarted {
             order,
+            authoring_protocol: order.map(|_| "category-mapping/1"),
             remix,
             started_unix_ms,
             app_version: env!("CARGO_PKG_VERSION"),

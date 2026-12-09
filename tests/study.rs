@@ -19,20 +19,45 @@ fn records(path: &Path) -> Vec<Value> {
 
 fn author(task: Task) -> Document {
     let mut document = Document::blank();
-    let (group, a, b) = task.rule();
-    for (row, token) in ALPHABET.chars().enumerate() {
-        let expert = usize::from(!group.contains(token));
-        document
-            .layer_mut(0)
-            .paint((expert, row), (expert, row), 224);
-        for (input, output, shift) in [(1, 2, a), (3, 4, b)] {
-            let column = (row as i8 + shift).rem_euclid(10) as usize;
-            document.layer_mut(input).paint((row, row), (row, row), 224);
+    let (group, outputs) = task.rule();
+    let categories: Vec<_> = ALPHABET
+        .chars()
+        .map(|c| usize::from(!group.contains(c)))
+        .collect();
+    let mut edits = 0;
+    let mut start = 0;
+    while start < categories.len() {
+        let category = categories[start];
+        let end = start
+            + categories[start..]
+                .iter()
+                .take_while(|&&c| c == category)
+                .count();
+        for layer in [0, 1, 3] {
             document
-                .layer_mut(output)
+                .layer_mut(layer)
+                .paint((category, start), (category, end - 1), 224);
+            edits += 1;
+        }
+        start = end;
+    }
+    for (expert, outputs) in outputs.into_iter().enumerate() {
+        for (row, token) in outputs.into_iter().enumerate() {
+            let column = ALPHABET.find(token).unwrap();
+            document
+                .layer_mut(2 + 2 * expert)
                 .paint((column, row), (column, row), 224);
+            edits += 1;
         }
     }
+    assert_eq!(
+        edits,
+        if task.family() == Family::Structured {
+            10
+        } else {
+            34
+        }
+    );
     document
 }
 
@@ -133,6 +158,7 @@ fn author_handoff_keeps_artifact_hashes_and_remix_stages() {
     assert!(session.begin_trial().is_err());
     let rows = records(session.path());
     assert_eq!(rows.len(), 13);
+    assert_eq!(rows[0]["authoring_protocol"], "category-mapping/1");
     let export = &rows[3];
     assert_eq!(export["task_family"], "structured");
     let filename = export["artifact"]["filename"].as_str().unwrap();
@@ -182,11 +208,12 @@ fn author_handoff_keeps_artifact_hashes_and_remix_stages() {
         edited.layer_mut(0).paint((0, row), (0, row), 128);
         edited.layer_mut(0).paint((1, row), (1, row), 224);
     }
-    for row in 0..10 {
-        edited
-            .layer_mut(4)
-            .paint(((row + 9) % 10, row), ((row + 9) % 10, row), 128);
-        edited.layer_mut(4).paint((row, row), (row, row), 224);
+    let (_, outputs) = Task::S1.rule();
+    for (row, token) in outputs[1].into_iter().enumerate() {
+        let column = ALPHABET.find(token).unwrap();
+        edited.layer_mut(4).paint((column, row), (column, row), 128);
+        let next = (column + 1) % ALPHABET.len();
+        edited.layer_mut(4).paint((next, row), (next, row), 224);
     }
     let score = remix.submit_remix(&edited).unwrap();
     assert!(score.passed());

@@ -119,6 +119,7 @@ impl Study {
                         .add_enabled(self.error.is_none(), egui::Button::new("Submit trial"))
                         .clicked();
                 });
+                ui.weak("Router reads the previous symbol. Input maps the last symbol to hidden activations (ReLU). Output maps those activations to the next symbol.");
             });
             if let Some(editor) = &mut self.editor {
                 editor.show(ctx);
@@ -252,6 +253,10 @@ impl Study {
         }
         ui.heading("Compare editing views");
         ui.label("Build four models from blank weights. Each view gets one structured task and one interleaved task.");
+        ui.add_space(8.0);
+        ui.label("Router reads the previous symbol and chooses A or B.");
+        ui.label("Input reads the last symbol and activates hidden units. Positive weights pass through ReLU.");
+        ui.label("Output reads the hidden activations and scores the next symbol. Each expert needs both an input and an output path.");
         ui.add_space(8.0);
         egui::ComboBox::from_label("Trial order")
             .selected_text(self.order.label())
@@ -400,6 +405,7 @@ fn answer_panel(
             for (slot, (context, guess)) in contexts.iter().zip(guesses.iter_mut()).enumerate() {
                 ui.monospace(context.text());
                 egui::ComboBox::from_id_salt(("expert", slot))
+                    .width(68.0)
                     .selected_text(
                         guess
                             .expert
@@ -411,6 +417,7 @@ fn answer_panel(
                         }
                     });
                 egui::ComboBox::from_id_salt(("symbol", slot))
+                    .width(62.0)
                     .selected_text(guess.next.map_or_else(|| "Next".into(), |v| v.to_string()))
                     .show_ui(ui, |ui| {
                         for value in ALPHABET.chars() {

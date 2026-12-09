@@ -199,6 +199,14 @@ mod tests {
         frame(&mut editor, vec![pointer(to, false)], Modifiers::NONE);
         assert_eq!(editor.table_selection, Some(((1, 5), (1, 6))));
         assert_eq!(editor.document, Document::example());
+        editor.brush = 224;
+        click(
+            &mut editor,
+            egui::Id::new(("weight test preset", NEUTRAL)),
+            Modifiers::NONE,
+        );
+        assert_eq!(editor.brush, NEUTRAL);
+        assert_eq!(editor.table_selection, Some(((1, 5), (1, 6))));
         frame(
             &mut editor,
             vec![Event::Key {
@@ -211,6 +219,172 @@ mod tests {
             Modifiers::NONE,
         );
         assert_eq!(editor.document, canvas);
+
+        editor.undo();
+        click(
+            &mut editor,
+            egui::Id::new("weight test value"),
+            Modifiers::NONE,
+        );
+        frame(
+            &mut editor,
+            vec![Event::Text("130".into())],
+            Modifiers::NONE,
+        );
+        let enter = Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut editor, vec![enter], Modifiers::NONE);
+        assert_eq!(editor.brush, 130);
+        assert_eq!(editor.document.layers()[0].pixel(1, 5), 130);
+        assert_eq!(editor.document.layers()[0].pixel(1, 6), 130);
+    }
+
+    #[test]
+    fn category_authoring_dry_run_through_both_editors() {
+        use model_paint_studio::study::{Order, Session};
+        use std::time::Instant;
+
+        let started = Instant::now();
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = Session::start(directory.path(), Order::default()).unwrap();
+        for _ in 0..4 {
+            let trial = session.begin_trial().unwrap();
+            let ctx = egui::Context::default();
+            let mut editor = NeuralEditor::for_study(Document::blank(), trial.view, false);
+            editor.brush = 224;
+            let mut canvas = Rect::NOTHING;
+            let mut frame = |editor: &mut NeuralEditor, events| {
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| match trial.view {
+                            View::Canvas => {
+                                editor.canvas(ui);
+                                canvas = ctx
+                                    .read_response(ui.id().with("weight pixels"))
+                                    .unwrap()
+                                    .rect;
+                            }
+                            View::Table => {
+                                editor.table(ui);
+                            }
+                        });
+                    },
+                );
+                canvas
+            };
+            let (group, outputs) = trial.task.rule();
+            let mut operations = Vec::new();
+            let categories: Vec<_> = ALPHABET
+                .chars()
+                .map(|c| usize::from(!group.contains(c)))
+                .collect();
+            let mut start = 0;
+            while start < categories.len() {
+                let category = categories[start];
+                let end = start
+                    + categories[start..]
+                        .iter()
+                        .take_while(|&&c| c == category)
+                        .count();
+                for layer in [0, 1, 3] {
+                    operations.push((layer, (category, start), (category, end - 1)));
+                }
+                start = end;
+            }
+            for (expert, tokens) in outputs.into_iter().enumerate() {
+                for (row, token) in tokens.into_iter().enumerate() {
+                    let column = ALPHABET.find(token).unwrap();
+                    operations.push((2 + 2 * expert, (column, row), (column, row)));
+                }
+            }
+            operations.sort_by_key(|operation| operation.0);
+            let trial_started = Instant::now();
+            for &(layer, from, to) in &operations {
+                if editor.layer != layer {
+                    editor.layer = layer;
+                    editor.table_selection = None;
+                    editor.table_last_click = None;
+                }
+                let bounds = frame(&mut editor, vec![]);
+                frame(&mut editor, vec![]);
+                let point = |(x, y)| match trial.view {
+                    View::Canvas => {
+                        bounds.min
+                            + Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * (bounds.height() / 10.0)
+                    }
+                    View::Table => ctx
+                        .read_response(egui::Id::new(("table test cell", (x, y))))
+                        .unwrap()
+                        .rect
+                        .center(),
+                };
+                let (from, to) = (point(from), point(to));
+                let button = |pos, pressed| Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                frame(
+                    &mut editor,
+                    vec![Event::PointerMoved(from), button(from, true)],
+                );
+                frame(
+                    &mut editor,
+                    vec![Event::PointerMoved(to), button(to, false)],
+                );
+                if trial.view == View::Table {
+                    let key = |pressed| Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    };
+                    frame(&mut editor, vec![key(true)]);
+                    frame(&mut editor, vec![key(false)]);
+                }
+            }
+            let interactions = editor.take_interactions();
+            assert_eq!(interactions.len(), operations.len());
+            for (event, operation) in interactions.iter().zip(&operations) {
+                assert!(matches!(
+                    event,
+                    Interaction::SetPixels {
+                        changed_cells: 1..,
+                        ..
+                    }
+                ));
+                if let Interaction::SetPixels { from, to, .. } = event {
+                    assert_eq!(
+                        (*from, *to),
+                        (operation.1, operation.2),
+                        "{trial:?} {event:?}"
+                    );
+                }
+                session.interaction(event).unwrap();
+            }
+            let score = session.submit(&editor.document).unwrap();
+            assert!(score.passed(), "{trial:?} {score:?}");
+            eprintln!(
+                "{:?} {:?} · {} edits · {:?}",
+                trial.view,
+                trial.task,
+                operations.len(),
+                trial_started.elapsed()
+            );
+        }
+        eprintln!("Scripted four-trial dry run · {:?}", started.elapsed());
     }
 }
 
@@ -450,7 +624,13 @@ impl NeuralEditor {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.read_only, |ui| {
                 ui.label("Set pixel");
-                ui.add(egui::DragValue::new(&mut self.brush).range(0..=255));
+                let _numeric = ui.add(egui::DragValue::new(&mut self.brush).range(0..=255));
+                #[cfg(test)]
+                ui.interact(
+                    _numeric.rect,
+                    egui::Id::new("weight test value"),
+                    Sense::hover(),
+                );
                 for (value, label) in [
                     (32, "−3"),
                     (96, "−1"),
@@ -458,8 +638,18 @@ impl NeuralEditor {
                     (160, "+1"),
                     (224, "+3"),
                 ] {
-                    if ui.button(label).clicked() {
+                    let preset = ui.button(label);
+                    #[cfg(test)]
+                    ui.interact(
+                        preset.rect,
+                        egui::Id::new(("weight test preset", value)),
+                        Sense::hover(),
+                    );
+                    if preset.clicked() {
                         self.brush = value;
+                        if preset.clicked_by(egui::PointerButton::Primary) {
+                            preset.surrender_focus();
+                        }
                     }
                 }
             });
@@ -599,8 +789,21 @@ impl NeuralEditor {
             "Drag or Shift-click to select a rectangle. Press Enter to apply, double-click a cell to set it, or right-click to sample."
         });
         let (pointer, pressed, released, down, shift) = ui.input(|input| {
+            let pointer = input
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        ..
+                    } => Some(*pos),
+                    _ => None,
+                })
+                .or_else(|| input.pointer.interact_pos());
             (
-                input.pointer.interact_pos(),
+                pointer,
                 input.pointer.primary_pressed(),
                 input.pointer.primary_released(),
                 input.pointer.primary_down(),
@@ -611,7 +814,10 @@ impl NeuralEditor {
         let mut sampled = None;
         let mut clicked = None;
         let keyboard_id = ui.id().with("table keyboard");
-        let keyboard = ui.memory(|memory| memory.has_focus(keyboard_id))
+        let keyboard = !self.read_only
+            && self.table_selection.is_some()
+            && (!ui.ctx().wants_keyboard_input()
+                || ui.memory(|memory| memory.has_focus(keyboard_id)))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         ui.interact(
             Rect::from_min_size(ui.cursor().min, Vec2::ZERO),
@@ -620,6 +826,7 @@ impl NeuralEditor {
         );
         let cell_width =
             ((ui.available_width() - 68.0) / layer.width() as f32 - 4.0).clamp(44.0, 62.0);
+        let label_width = 28.0;
         let mut selection = self.table_selection;
         egui::ScrollArea::horizontal()
             .id_salt("weight table scroll")
@@ -628,7 +835,7 @@ impl NeuralEditor {
                     .spacing([4.0, 2.0])
                     .striped(true)
                     .show(ui, |ui| {
-                        ui.label("");
+                        ui.add_sized([label_width, 20.0], egui::Label::new(""));
                         for x in 0..layer.width() {
                             ui.allocate_ui_with_layout(
                                 Vec2::new(cell_width, 20.0),
@@ -640,7 +847,10 @@ impl NeuralEditor {
                         }
                         ui.end_row();
                         for y in 0..layer.height() {
-                            ui.strong(rows.cell(y));
+                            ui.add_sized(
+                                [label_width, 21.0],
+                                egui::Label::new(egui::RichText::new(rows.cell(y)).strong()),
+                            );
                             for x in 0..layer.width() {
                                 let pixel = layer.pixel(x, y);
                                 let selected = selection.is_some_and(|(a, b)| {
@@ -649,7 +859,7 @@ impl NeuralEditor {
                                 });
                                 let weight = (f64::from(pixel) - f64::from(NEUTRAL)) / 32.0;
                                 let label = if pixel == NEUTRAL {
-                                    "0".into()
+                                    " 0.000".into()
                                 } else {
                                     format!("{weight:+.3}")
                                 };
@@ -660,6 +870,7 @@ impl NeuralEditor {
                                             egui::RichText::new(label).monospace().size(12.0),
                                         )
                                         .selected(selected)
+                                        .min_size(Vec2::new(cell_width, 21.0))
                                         .sense(Sense::click_and_drag()),
                                     )
                                     .on_hover_text(format!(
