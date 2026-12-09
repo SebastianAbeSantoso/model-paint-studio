@@ -1,22 +1,23 @@
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, StrokeKind, Vec2};
+use crate::{
+    MINT,
+    edit_history::{History, record_slider_change},
+};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, StrokeKind, Vec2};
 use model_paint_studio::neural::{ALPHABET, Document, MAX_STEPS, NEUTRAL, Role, Run};
-use std::mem;
-
-use crate::MINT;
 
 type Cell = (usize, usize);
-const HISTORY_LIMIT: usize = 256;
 
 pub struct NeuralEditor {
     pub document: Document,
-    undo: Vec<Document>,
-    redo: Vec<Document>,
+    history: History<Document>,
     layer: usize,
+    opacity_recorded: bool,
     brush: u8,
+    signed_colors: bool,
     drag_start: Option<Cell>,
     prompt: String,
     steps: usize,
-    preview: Option<Result<Run, String>>,
+    preview: Result<Run, String>,
 }
 
 #[cfg(test)]
@@ -103,38 +104,38 @@ mod tests {
 
 impl NeuralEditor {
     pub fn new(document: Document) -> Self {
+        let preview = document.run("ba", 10);
         Self {
             document,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: History::default(),
             layer: 0,
+            opacity_recorded: false,
             brush: 255,
+            signed_colors: false,
             drag_start: None,
             prompt: "ba".into(),
             steps: 10,
-            preview: None,
+            preview,
         }
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.history.can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.history.can_redo()
     }
 
     pub fn undo(&mut self) {
-        if let Some(document) = self.undo.pop() {
-            self.redo.push(mem::replace(&mut self.document, document));
-            self.preview = None;
+        if self.history.undo(&mut self.document) {
+            self.refresh();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(document) = self.redo.pop() {
-            self.undo.push(mem::replace(&mut self.document, document));
-            self.preview = None;
+        if self.history.redo(&mut self.document) {
+            self.refresh();
         }
     }
 
@@ -144,13 +145,13 @@ impl NeuralEditor {
         if before == self.document {
             return false;
         }
-        if self.undo.len() == HISTORY_LIMIT {
-            self.undo.remove(0);
-        }
-        self.undo.push(before);
-        self.redo.clear();
-        self.preview = None;
+        self.history.record(before);
+        self.refresh();
         true
+    }
+
+    fn refresh(&mut self) {
+        self.preview = self.document.run(&self.prompt, self.steps);
     }
 
     pub fn layers(&mut self, ui: &mut egui::Ui) -> bool {
@@ -164,6 +165,7 @@ impl NeuralEditor {
             };
             if ui.selectable_label(i == self.layer, label).clicked() {
                 self.layer = i;
+                self.opacity_recorded = false;
                 self.drag_start = None;
             }
         }
@@ -172,18 +174,20 @@ impl NeuralEditor {
         let mut enabled = layer.enabled;
         let mut opacity = layer.opacity;
         let enabled_changed = ui.checkbox(&mut enabled, "Layer enabled").changed();
-        let opacity_changed = ui
-            .add(egui::Slider::new(&mut opacity, 0..=255).text("Opacity"))
-            .changed();
-        if !enabled_changed && !opacity_changed {
+        let slider = ui.add(egui::Slider::new(&mut opacity, 0..=255).text("Weight scale"));
+        let record = record_slider_change(ui, &slider, &mut self.opacity_recorded);
+        ui.weak("Positive values scale scores. Zero mutes the layer.");
+        if !enabled_changed && !slider.changed() {
             return false;
         }
-        let selected = self.layer;
-        self.edit(|document| {
-            let layer = document.layer_mut(selected);
-            layer.enabled = enabled;
-            layer.opacity = opacity;
-        })
+        if enabled_changed || record {
+            self.history.record(self.document.clone());
+        }
+        let layer = self.document.layer_mut(self.layer);
+        layer.enabled = enabled;
+        layer.opacity = opacity;
+        self.refresh();
+        true
     }
 
     pub fn canvas(&mut self, ui: &mut egui::Ui) -> bool {
@@ -193,14 +197,25 @@ impl NeuralEditor {
             Role::Gate => ("Previous symbol", "Expert"),
             Role::AIn | Role::BIn => ("Last symbol", "Hidden unit"),
             Role::AOut | Role::BOut => ("Hidden unit", "Next symbol"),
+            Role::Attenuate => unreachable!("attention mask in a neural document"),
         };
         ui.heading(layer.name());
-        ui.label(format!("{rows} ↓   {columns} →"));
+        ui.label(format!("Rows  {rows}    Columns  {columns}"));
         ui.horizontal(|ui| {
-            ui.add(egui::Slider::new(&mut self.brush, 0..=255).text("Brush"));
-            if ui.button("Zero weight").clicked() {
-                self.brush = NEUTRAL;
+            ui.label("Brush pixel");
+            ui.add(egui::DragValue::new(&mut self.brush).range(0..=255));
+            for (value, label) in [
+                (32, "−3"),
+                (96, "−1"),
+                (NEUTRAL, "0"),
+                (160, "+1"),
+                (224, "+3"),
+            ] {
+                if ui.button(label).clicked() {
+                    self.brush = value;
+                }
             }
+            ui.checkbox(&mut self.signed_colors, "Signed colors");
         });
 
         let size = ((ui.available_width() - 24.0) / width as f32).clamp(18.0, 28.0);
@@ -262,7 +277,7 @@ impl NeuralEditor {
             for x in 0..width {
                 let rect = cell_rect((x, y)).shrink(0.75);
                 let value = layer.pixel(x, y);
-                painter.rect_filled(rect, 1.5, Color32::from_gray(value));
+                painter.rect_filled(rect, 1.5, pixel_color(value, self.signed_colors));
             }
         }
         for x in 0..width {
@@ -275,12 +290,21 @@ impl NeuralEditor {
             );
         }
         let hovered = pointer.filter(|p| canvas.contains(*p)).map(cell_at);
+        if response.secondary_clicked()
+            && let Some((x, y)) = hovered
+        {
+            self.brush = layer.pixel(x, y);
+        }
         if let Some(rect) = selection
             .map(|(a, b)| cell_rect(a).union(cell_rect(b)))
             .or_else(|| hovered.map(cell_rect))
         {
             if selection.is_some() {
-                painter.rect_filled(rect.shrink(0.75), 1.5, Color32::from_gray(self.brush));
+                painter.rect_filled(
+                    rect.shrink(0.75),
+                    1.5,
+                    pixel_color(self.brush, self.signed_colors),
+                );
             }
             painter.rect_stroke(rect, 1.5, (1.5, MINT), StrokeKind::Inside);
         }
@@ -292,7 +316,9 @@ impl NeuralEditor {
                 layer.pixel(x, y),
                 layer.weight(x, y),
             ),
-            None => "Click a pixel or drag to fill a rectangle. Gray 128 is zero.".into(),
+            None => {
+                "Click or drag to paint. Right-click to sample a pixel. Pixel 128 is zero.".into()
+            }
         });
         if !down || released {
             self.drag_start = None;
@@ -319,17 +345,17 @@ impl NeuralEditor {
                     .suffix(" steps"),
             );
             if prompt.changed() || steps.changed() {
-                self.preview = None;
+                self.refresh();
             }
             if ui.button("Run").clicked()
                 || (prompt.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
-                self.preview = Some(self.document.run(&self.prompt, self.steps));
+                self.refresh();
             }
         });
         ui.label(format!("Alphabet  {ALPHABET}"));
         match &self.preview {
-            Some(Ok(run)) => {
+            Ok(run) => {
                 let mut text = egui::text::LayoutJob::default();
                 let font = FontId::monospace(17.0);
                 text.append(
@@ -347,13 +373,68 @@ impl NeuralEditor {
                     "First prediction routes to expert {} and selects {}.",
                     run.first.expert, run.first.next
                 ));
+                ui.collapsing("First-step logits and hidden units", |ui| {
+                    egui::Grid::new("neural scores")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.strong("Symbol");
+                            ui.strong("Logit");
+                            ui.strong("Hidden unit");
+                            ui.strong("Activation");
+                            ui.end_row();
+                            for (index, symbol) in ALPHABET.chars().enumerate() {
+                                ui.monospace(symbol.to_string());
+                                ui.monospace(format!("{:+.4}", run.first.logits[index]));
+                                ui.monospace((index + 1).to_string());
+                                ui.monospace(format!("{:.4}", run.first.hidden[index]));
+                                ui.end_row();
+                            }
+                        });
+                });
             }
-            Some(Err(error)) => {
+            Err(error) => {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            None => {
-                ui.label(RichText::new("Run to preview the current weights.").weak());
-            }
         }
+        ui.collapsing("All contexts", |ui| {
+            ui.label("Rows show the previous symbol. Columns show the last symbol. Select a result to inspect it.");
+            let mut selected = None;
+            egui::Grid::new("context predictions").striped(true).show(ui, |ui| {
+                ui.label("");
+                for last in ALPHABET.chars() {
+                    ui.strong(last.to_string());
+                }
+                ui.end_row();
+                for previous in ALPHABET.chars() {
+                    ui.strong(previous.to_string());
+                    for last in ALPHABET.chars() {
+                        let prompt = format!("{previous}{last}");
+                        let first = self.document.run(&prompt, 1).expect("alphabet context").first;
+                        if ui.small_button(format!("{} · {}", first.next, first.expert)).clicked() {
+                            selected = Some(prompt);
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+            if let Some(prompt) = selected {
+                self.prompt = prompt;
+                self.refresh();
+            }
+        });
     }
+}
+
+fn pixel_color(value: u8, signed: bool) -> Color32 {
+    if !signed {
+        return Color32::from_gray(value);
+    }
+    let strength = value.abs_diff(NEUTRAL) as f32 / 128.0;
+    let tone = if value < NEUTRAL {
+        [226.0, 124.0, 91.0]
+    } else {
+        [103.0, 193.0, 229.0]
+    };
+    let [r, g, b] = tone.map(|channel| (55.0 + (channel - 55.0) * strength).round() as u8);
+    Color32::from_rgb(r, g, b)
 }

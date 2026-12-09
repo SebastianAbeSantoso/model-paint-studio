@@ -1,13 +1,17 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod edit_history;
+mod moe_ui;
 mod neural_ui;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, StrokeKind, Vec2};
 use model_paint_studio::{
+    moe::{self, PaintModel},
     neural::Document,
     project::{Edit, HEADS, Project, STEPS, Stroke},
     worker::{Pairs, Worker},
 };
+use moe_ui::MoeEditor;
 use neural_ui::NeuralEditor;
 use std::{
     path::PathBuf,
@@ -22,6 +26,7 @@ type Reply = (u64, Result<Pairs, String>);
 struct Studio {
     project: Project,
     neural: Option<NeuralEditor>,
+    moe: Option<MoeEditor>,
     path: Option<PathBuf>,
     dirty: bool,
     strength: u8,
@@ -62,7 +67,8 @@ impl Studio {
         });
         let mut s = Self {
             project: Project::default(),
-            neural: None,
+            neural: Some(NeuralEditor::new(Document::example())),
+            moe: None,
             path: None,
             dirty: false,
             strength: 80,
@@ -72,13 +78,11 @@ impl Studio {
             reply: rrx,
             generation: 0,
             outputs: None,
-            status: String::new(),
+            status: "Local neural inference · 420 weights · 2 experts".into(),
             allow_close: false,
         };
         if let Some(p) = path {
             s.open(p);
-        } else {
-            s.refresh();
         }
         s
     }
@@ -111,6 +115,10 @@ impl Studio {
         }
     }
     fn undo(&mut self) {
+        if let Some(moe) = &mut self.moe {
+            self.dirty |= moe.undo();
+            return;
+        }
         if let Some(neural) = &mut self.neural {
             if neural.can_undo() {
                 neural.undo();
@@ -125,6 +133,10 @@ impl Studio {
         }
     }
     fn redo(&mut self) {
+        if let Some(moe) = &mut self.moe {
+            self.dirty |= moe.redo();
+            return;
+        }
         if let Some(neural) = &mut self.neural {
             if neural.can_redo() {
                 neural.redo();
@@ -140,7 +152,9 @@ impl Studio {
     }
     fn save(&mut self, choose: bool) -> bool {
         let existing = if choose { None } else { self.path.clone() };
-        let (extension, default_name) = if self.neural.is_some() {
+        let (extension, default_name) = if self.moe.is_some() {
+            ("paintmodel", "Tiny-Gemma.paintmodel")
+        } else if self.neural.is_some() {
             ("paintmodel", "Neural.paintmodel")
         } else {
             ("mps", "attention.mps")
@@ -153,10 +167,10 @@ impl Studio {
         }) else {
             return false;
         };
-        if self.neural.is_some() && p.extension().is_none() {
+        if extension == "paintmodel" && p.extension().is_none() {
             p.set_extension(extension);
         }
-        if self.neural.is_some()
+        if extension == "paintmodel"
             && !p
                 .extension()
                 .and_then(|ext| ext.to_str())
@@ -165,16 +179,17 @@ impl Studio {
             self.status = format!("Use the .{extension} file extension for this project.");
             return false;
         }
-        let result = match &self.neural {
-            Some(neural) => neural.document.save(&p),
-            None => self.project.save(&p),
+        let result = match (&self.moe, &self.neural) {
+            (Some(moe), _) => moe.save(&p),
+            (_, Some(neural)) => neural.document.save(&p),
+            _ => self.project.save(&p),
         };
         match result {
             Ok(()) => {
                 self.path = Some(p);
                 self.dirty = false;
-                if self.neural.is_some() {
-                    self.status = "Neural project saved.".into();
+                if extension == "paintmodel" {
+                    self.status = "Project saved.".into();
                 }
                 true
             }
@@ -204,8 +219,9 @@ impl Studio {
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("paintmodel"))
         {
-            match Document::open(&p) {
-                Ok(document) => self.open_neural(document, Some(p)),
+            match PaintModel::open(&p) {
+                Ok(PaintModel::Neural(document)) => self.open_neural(document, Some(p)),
+                Ok(PaintModel::Moe(document)) => self.open_moe(document, Some(p)),
                 Err(error) => self.status = format!("Open failed · {error}"),
             }
             return;
@@ -214,6 +230,7 @@ impl Studio {
             Ok(project) => {
                 self.project = project;
                 self.neural = None;
+                self.moe = None;
                 self.path = Some(p);
                 self.dirty = false;
                 self.drag = None;
@@ -225,12 +242,24 @@ impl Studio {
     }
     fn open_neural(&mut self, document: Document, path: Option<PathBuf>) {
         self.neural = Some(NeuralEditor::new(document));
+        self.moe = None;
         self.path = path;
         self.dirty = false;
         self.drag = None;
         self.generation += 1;
         self.outputs = None;
         self.status = "Local neural inference · 420 weights · 2 experts".into();
+    }
+
+    fn open_moe(&mut self, document: moe::Document, path: Option<PathBuf>) {
+        self.moe = Some(MoeEditor::new(document));
+        self.neural = None;
+        self.path = path;
+        self.dirty = false;
+        self.drag = None;
+        self.generation += 1;
+        self.outputs = None;
+        self.status = "Tiny Gemma MoE · Embedded tensors · Local Python inference".into();
     }
 
     fn pick(&mut self) {
@@ -538,10 +567,7 @@ impl eframe::App for Studio {
             (egui::Key::Z, 2),
             (egui::Key::Y, 3),
         ] {
-            if self.neural.is_some()
-                && ctx.memory(|m| m.has_focus(egui::Id::new("neural prompt")))
-                && matches!(action, 2 | 3)
-            {
+            if ctx.wants_keyboard_input() && matches!(action, 2 | 3) {
                 continue;
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
@@ -564,6 +590,7 @@ impl eframe::App for Studio {
                         ui.close_menu();
                         if self.may_leave() {
                             self.neural = None;
+                            self.moe = None;
                             self.project = Project::default();
                             self.path = None;
                             self.dirty = false;
@@ -584,6 +611,15 @@ impl eframe::App for Studio {
                             self.open_neural(Document::example(), None);
                         }
                     }
+                    if ui.button("Tiny Gemma example").clicked() {
+                        ui.close_menu();
+                        if self.may_leave() {
+                            match moe::Document::example() {
+                                Ok(document) => self.open_moe(document, None),
+                                Err(error) => self.status = error,
+                            }
+                        }
+                    }
                 });
                 if ui.button("Open").clicked() {
                     self.pick();
@@ -595,9 +631,10 @@ impl eframe::App for Studio {
                     self.save(true);
                 }
                 ui.separator();
-                let (can_undo, can_redo) = match &self.neural {
-                    Some(neural) => (neural.can_undo(), neural.can_redo()),
-                    None => (self.project.can_undo(), self.project.can_redo()),
+                let (can_undo, can_redo) = match (&self.moe, &self.neural) {
+                    (Some(moe), _) => (moe.can_undo(), moe.can_redo()),
+                    (_, Some(neural)) => (neural.can_undo(), neural.can_redo()),
+                    _ => (self.project.can_undo(), self.project.can_redo()),
                 };
                 if ui
                     .add_enabled(can_undo, egui::Button::new("Undo"))
@@ -612,7 +649,9 @@ impl eframe::App for Studio {
                     self.redo();
                 }
                 ui.separator();
-                ui.label(if self.neural.is_some() {
+                ui.label(if self.moe.is_some() {
+                    "Tiny Gemma"
+                } else if self.neural.is_some() {
                     "Neural"
                 } else {
                     "Attention"
@@ -627,6 +666,22 @@ impl eframe::App for Studio {
             })
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| ui.label(&self.status));
+        if let Some(moe) = &mut self.moe {
+            egui::SidePanel::right("moe layers")
+                .default_width(225.0)
+                .show(ctx, |ui| {
+                    self.dirty |= moe.layers(ui);
+                });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.dirty |= moe.canvas(ui);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    moe.preview(ui);
+                });
+            });
+            return;
+        }
         if let Some(neural) = &mut self.neural {
             egui::SidePanel::right("neural layers")
                 .default_width(225.0)

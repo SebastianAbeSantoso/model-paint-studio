@@ -1,0 +1,95 @@
+{
+  "prompt": "At the ticket booth, Owen said, \"I feel so",
+  "neutral_prompt": "The small dog walked across the garden",
+  "steps": 10,
+  "baseline": {
+    "tokens": [
+      404,
+      264,
+      613,
+      13,
+      334,
+      470,
+      422,
+      269,
+      273,
+      265
+    ],
+    "text": " happy and excited. I can't wait to"
+  },
+  "rectangle": {
+    "tokens": [
+      404,
+      423,
+      198,
+      198,
+      372,
+      77,
+      11,
+      262,
+      396,
+      445
+    ],
+    "text": " happy!\"\n\nThen, the little girl"
+  },
+  "muted": {
+    "tokens": [
+      404,
+      264,
+      613,
+      13,
+      334,
+      470,
+      422,
+      269,
+      273,
+      265
+    ],
+    "text": " happy and excited. I can't wait to"
+  },
+  "composed": {
+    "tokens": [
+      404,
+      423,
+      198,
+      198,
+      372,
+      77,
+      11,
+      262,
+      396,
+      445
+    ],
+    "text": " happy!\"\n\nThen, the little girl"
+  },
+  "neutral_baseline": {
+    "tokens": [
+      11,
+      264,
+      278,
+      412,
+      258,
+      406,
+      11,
+      776,
+      293,
+      272
+    ],
+    "text": ", and he saw a big, green f"
+  },
+  "neutral_rectangle": {
+    "tokens": [
+      11,
+      264,
+      278,
+      412,
+      258,
+      406,
+      11,
+      776,
+      293,
+      272
+    ],
+    "text": ", and he saw a big, green f"
+  }
+}

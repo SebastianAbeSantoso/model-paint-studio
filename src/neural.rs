@@ -5,7 +5,7 @@ use std::{fs::File, io::Read, path::Path};
 pub const ALPHABET: &str = "aeioubcdfg";
 pub const NEUTRAL: u8 = 128;
 pub const MAX_STEPS: usize = 64;
-const FORMAT: &str = "model-paint.document/1";
+pub(crate) const FORMAT: &str = "model-paint.document/1";
 const BACKEND: &str = "two-symbol-neural-moe/1";
 const SYMBOLS: usize = ALPHABET.len();
 const MAX_FILE_SIZE: u64 = 64 * 1024;
@@ -18,6 +18,7 @@ pub enum Role {
     AOut,
     BIn,
     BOut,
+    Attenuate,
 }
 
 impl Role {
@@ -34,6 +35,7 @@ impl Role {
             Self::AOut => "A · output",
             Self::BIn => "B · input",
             Self::BOut => "B · output",
+            Self::Attenuate => "Attenuate",
         }
     }
 }
@@ -71,6 +73,15 @@ impl Layer {
         self.pixels[y * self.width + x]
     }
 
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    pub(crate) fn replace_pixels(&mut self, pixels: Vec<u8>) {
+        assert_eq!(pixels.len(), self.pixels.len());
+        self.pixels = pixels;
+    }
+
     pub fn paint(&mut self, from: (usize, usize), to: (usize, usize), value: u8) {
         let (x0, y0) = from;
         let (x1, y1) = to;
@@ -103,6 +114,7 @@ pub struct Document {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prediction {
     pub logits: [f64; SYMBOLS],
+    pub hidden: [f64; SYMBOLS],
     pub expert: char,
     pub next: char,
 }
@@ -210,6 +222,7 @@ impl Document {
         (
             Prediction {
                 logits,
+                hidden,
                 expert: ['A', 'B'][expert],
                 next: char::from(ALPHABET.as_bytes()[best]),
             },

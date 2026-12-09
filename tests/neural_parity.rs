@@ -53,6 +53,20 @@ fn compare(document: &Document, cases: &Value) {
 }
 
 #[test]
+fn positive_weight_scale_can_break_an_exact_tie_by_rounding() {
+    let mut document = Document::blank();
+    let input = document.layer_mut(1);
+    input.paint((0, 0), (1, 0), 224);
+    let output = document.layer_mut(2);
+    for (x, y, pixel) in [(0, 0, 130), (0, 1, 132), (1, 0, 129), (1, 1, 133)] {
+        output.paint((x, y), (x, y), pixel);
+    }
+    assert_eq!(document.run("aa", 1).unwrap().text, "aaa");
+    document.layer_mut(2).opacity = 173;
+    assert_eq!(document.run("aa", 1).unwrap().text, "aae");
+}
+
+#[test]
 fn blank_canvas_and_input_validation() {
     let document = Document::blank();
     let run = document.run("gb", 64).unwrap();
