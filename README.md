@@ -33,3 +33,7 @@ cargo test --locked --test parity -- --ignored
 ```
 
 The second command requires the local inference environment. Its reference was independently captured from the earlier prototype's saved PhotoCraft document and original worker. It compares the 48 mask bytes and the before/after token IDs and decoded strings for both prompts through painting, undo, redo, saving, reopening with a fresh worker, and undo after reopening. The reference is stored in this repository. [Reference fixture](tests/fixtures/head2.json)
+
+## Raster editing research
+
+The research directory contains the experiment runners, editable PNGs, weight-index maps, and generated-text results. The latest experiment painted two regions of one expert's pretrained weights. The exclamation stroke worked, while the sadness and combined effects fell short of the two-behavior test criteria. Run these experiments from Python. The desktop app provides the attention-head canvas. [Results and reproduction instructions](research/README.md)

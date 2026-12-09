@@ -1,0 +1,26 @@
+{
+  "expert_route_coverage": [
+    0.8229166865348816,
+    1.0
+  ],
+  "weights": {
+    "next_token_sad": 0.01818699024711201,
+    "sad_top1": 0.020833333333333332,
+    "next_token_exclamation_after_adjective": 0.2939629580210403
+  },
+  "exclaim": {
+    "next_token_sad": 0.018151262749847283,
+    "sad_top1": 0.020833333333333332,
+    "next_token_exclamation_after_adjective": 0.6856341643512053
+  },
+  "sad": {
+    "next_token_sad": 0.023689319536765913,
+    "sad_top1": 0.052083333333333336,
+    "next_token_exclamation_after_adjective": 0.29435734026394716
+  },
+  "both": {
+    "next_token_sad": 0.02364362540393573,
+    "sad_top1": 0.052083333333333336,
+    "next_token_exclamation_after_adjective": 0.6876189890117174
+  }
+}
