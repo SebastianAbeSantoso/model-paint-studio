@@ -4,8 +4,7 @@ use crate::{
 };
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, StrokeKind, Vec2};
 use model_paint_studio::neural::{ALPHABET, Document, MAX_STEPS, NEUTRAL, Role, Run};
-
-type Cell = (usize, usize);
+use model_paint_studio::study::{Cell, Interaction, Trial, View};
 
 pub struct NeuralEditor {
     pub document: Document,
@@ -18,6 +17,9 @@ pub struct NeuralEditor {
     prompt: String,
     steps: usize,
     preview: Result<Run, String>,
+    view: View,
+    table_selection: Option<(Cell, Cell)>,
+    interactions: Option<Vec<Interaction>>,
 }
 
 #[cfg(test)]
@@ -100,6 +102,81 @@ mod tests {
         assert_eq!(reopened.document, editor.document);
         assert_eq!(predict(&reopened), "baa");
     }
+
+    #[test]
+    fn table_selects_and_applies_a_rectangle_like_the_canvas() {
+        let ctx = egui::Context::default();
+        let mut editor = NeuralEditor::for_trial(
+            Document::example(),
+            Trial {
+                number: 1,
+                task: model_paint_studio::study::Task::RouteB,
+                view: View::Table,
+            },
+        );
+        editor.brush = NEUTRAL;
+        let frame = |editor: &mut NeuralEditor, events, modifiers| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0))),
+                    events,
+                    modifiers,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        editor.table(ui);
+                    });
+                },
+            );
+        };
+        frame(&mut editor, vec![], Modifiers::NONE);
+        frame(&mut editor, vec![], Modifiers::NONE);
+        let id = |cell| egui::Id::new(("table test cell", cell));
+        let click = |editor: &mut NeuralEditor, target, modifiers| {
+            let point = ctx
+                .read_response(target)
+                .expect("rendered table control")
+                .rect
+                .center();
+            let button = |pressed| Event::PointerButton {
+                pos: point,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            frame(
+                editor,
+                vec![Event::PointerMoved(point), button(true)],
+                modifiers,
+            );
+            frame(editor, vec![button(false)], modifiers);
+        };
+        click(&mut editor, id((1usize, 6usize)), Modifiers::NONE);
+        click(&mut editor, id((1usize, 5usize)), Modifiers::SHIFT);
+        click(
+            &mut editor,
+            egui::Id::new("table test apply"),
+            Modifiers::NONE,
+        );
+        let mut canvas = Document::example();
+        canvas.layer_mut(0).paint((1, 6), (1, 5), NEUTRAL);
+        assert_eq!(editor.document, canvas);
+        assert_eq!(editor.preview.as_ref().unwrap().text, "baa");
+        assert!(matches!(
+            editor.take_interactions().as_slice(),
+            [Interaction::SetPixels {
+                from: (1, 5),
+                to: (1, 6),
+                changed_cells: 2,
+                ..
+            }]
+        ));
+        editor.undo();
+        assert_eq!(editor.document, Document::example());
+        editor.redo();
+        assert_eq!(editor.document, canvas);
+    }
 }
 
 impl NeuralEditor {
@@ -116,6 +193,32 @@ impl NeuralEditor {
             prompt: "ba".into(),
             steps: 10,
             preview,
+            view: View::Canvas,
+            table_selection: None,
+            interactions: None,
+        }
+    }
+
+    pub fn for_trial(document: Document, trial: Trial) -> Self {
+        let mut editor = Self::new(document);
+        editor.view = trial.view;
+        editor.prompt = trial.task.prompt().into();
+        editor.steps = 1;
+        editor.interactions = Some(Vec::new());
+        editor.refresh();
+        editor
+    }
+
+    pub fn take_interactions(&mut self) -> Vec<Interaction> {
+        self.interactions
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    fn log(&mut self, interaction: Interaction) {
+        if let Some(interactions) = &mut self.interactions {
+            interactions.push(interaction);
         }
     }
 
@@ -127,16 +230,22 @@ impl NeuralEditor {
         self.history.can_redo()
     }
 
-    pub fn undo(&mut self) {
-        if self.history.undo(&mut self.document) {
+    pub fn undo(&mut self) -> bool {
+        let changed = self.history.undo(&mut self.document);
+        if changed {
             self.refresh();
+            self.log(Interaction::Undo);
         }
+        changed
     }
 
-    pub fn redo(&mut self) {
-        if self.history.redo(&mut self.document) {
+    pub fn redo(&mut self) -> bool {
+        let changed = self.history.redo(&mut self.document);
+        if changed {
             self.refresh();
+            self.log(Interaction::Redo);
         }
+        changed
     }
 
     fn edit(&mut self, change: impl FnOnce(&mut Document)) -> bool {
@@ -154,9 +263,62 @@ impl NeuralEditor {
         self.preview = self.document.run(&self.prompt, self.steps);
     }
 
+    fn set_pixels(&mut self, from: Cell, to: Cell) -> bool {
+        let layer = &self.document.layers()[self.layer];
+        let value = self.brush;
+        let (left, right) = (from.0.min(to.0), from.0.max(to.0));
+        let (top, bottom) = (from.1.min(to.1), from.1.max(to.1));
+        let changed_cells = (top..=bottom)
+            .flat_map(|y| (left..=right).map(move |x| (x, y)))
+            .filter(|&(x, y)| layer.pixel(x, y) != value)
+            .count();
+        let role = layer.role();
+        let index = self.layer;
+        let changed = self.edit(|document| document.layer_mut(index).paint(from, to, value));
+        self.log(Interaction::SetPixels {
+            layer: role,
+            from: (left, top),
+            to: (right, bottom),
+            pixel: value,
+            changed_cells,
+        });
+        changed
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) -> bool {
+        let mut changed = egui::SidePanel::right("neural layers")
+            .default_width(225.0)
+            .show(ctx, |ui| self.layers(ui))
+            .inner;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if self.interactions.is_none() {
+                    let previous = self.view;
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.view, View::Canvas, View::Canvas.label());
+                        ui.selectable_value(&mut self.view, View::Table, View::Table.label());
+                    });
+                    if previous != self.view {
+                        self.drag_start = None;
+                    }
+                    ui.separator();
+                }
+                changed |= match self.view {
+                    View::Canvas => self.canvas(ui),
+                    View::Table => self.table(ui),
+                };
+                ui.add_space(8.0);
+                ui.separator();
+                self.preview(ui);
+            });
+        });
+        changed
+    }
+
     pub fn layers(&mut self, ui: &mut egui::Ui) -> bool {
         ui.heading("Weight layers");
         ui.add_space(6.0);
+        let mut selected = self.layer;
         for (i, layer) in self.document.layers().iter().enumerate() {
             let label = if layer.enabled {
                 layer.name().to_owned()
@@ -164,10 +326,17 @@ impl NeuralEditor {
                 format!("{} · disabled", layer.name())
             };
             if ui.selectable_label(i == self.layer, label).clicked() {
-                self.layer = i;
-                self.opacity_recorded = false;
-                self.drag_start = None;
+                selected = i;
             }
+        }
+        if selected != self.layer {
+            self.layer = selected;
+            self.opacity_recorded = false;
+            self.drag_start = None;
+            self.table_selection = None;
+            self.log(Interaction::LayerSelected {
+                layer: self.document.layers()[selected].role(),
+            });
         }
         ui.separator();
         let layer = &self.document.layers()[self.layer];
@@ -186,23 +355,33 @@ impl NeuralEditor {
         let layer = self.document.layer_mut(self.layer);
         layer.enabled = enabled;
         layer.opacity = opacity;
+        let role = layer.role();
         self.refresh();
+        if enabled_changed {
+            self.log(Interaction::LayerEnabled {
+                layer: role,
+                enabled,
+            });
+        }
+        if slider.changed() {
+            self.log(Interaction::WeightScale {
+                layer: role,
+                value: opacity,
+                new_undo_entry: record,
+            });
+        }
         true
     }
 
-    pub fn canvas(&mut self, ui: &mut egui::Ui) -> bool {
-        let layer = &self.document.layers()[self.layer];
-        let (width, height) = (layer.width(), layer.height());
-        let (rows, columns) = match layer.role() {
-            Role::Gate => ("Previous symbol", "Expert"),
-            Role::AIn | Role::BIn => ("Last symbol", "Hidden unit"),
-            Role::AOut | Role::BOut => ("Hidden unit", "Next symbol"),
-            Role::Attenuate => unreachable!("attention mask in a neural document"),
-        };
-        ui.heading(layer.name());
-        ui.label(format!("Rows  {rows}    Columns  {columns}"));
+    fn weight_controls(&mut self, ui: &mut egui::Ui, axes: (Axis, Axis)) {
+        ui.heading(self.document.layers()[self.layer].name());
+        ui.label(format!(
+            "Rows  {}    Columns  {}",
+            axes.0.label(),
+            axes.1.label()
+        ));
         ui.horizontal(|ui| {
-            ui.label("Brush pixel");
+            ui.label("Set pixel");
             ui.add(egui::DragValue::new(&mut self.brush).range(0..=255));
             for (value, label) in [
                 (32, "−3"),
@@ -215,9 +394,18 @@ impl NeuralEditor {
                     self.brush = value;
                 }
             }
-            ui.checkbox(&mut self.signed_colors, "Signed colors");
+            if self.view == View::Canvas {
+                ui.checkbox(&mut self.signed_colors, "Signed colors");
+            }
         });
+    }
 
+    pub fn canvas(&mut self, ui: &mut egui::Ui) -> bool {
+        let axes = axes(self.document.layers()[self.layer].role());
+        self.weight_controls(ui, axes);
+        let (rows, columns) = axes;
+        let layer = &self.document.layers()[self.layer];
+        let (width, height) = (layer.width(), layer.height());
         let size = ((ui.available_width() - 24.0) / width as f32).clamp(18.0, 28.0);
         let (area, _) = ui.allocate_exact_size(
             Vec2::new(24.0 + width as f32 * size, 22.0 + height as f32 * size),
@@ -261,16 +449,11 @@ impl NeuralEditor {
         let painter = ui.painter();
         let font = FontId::monospace(12.0);
         let axis_color = ui.visuals().text_color();
-        let axis = |name: &str, i: usize| match name {
-            "Expert" => ['A', 'B'][i].to_string(),
-            "Hidden unit" => (i + 1).to_string(),
-            _ => char::from(ALPHABET.as_bytes()[i]).to_string(),
-        };
         for y in 0..height {
             painter.text(
                 Pos2::new(area.left() + 11.0, cell_rect((0, y)).center().y),
                 Align2::CENTER_CENTER,
-                axis(rows, y),
+                rows.cell(y),
                 font.clone(),
                 axis_color,
             );
@@ -284,7 +467,7 @@ impl NeuralEditor {
             painter.text(
                 Pos2::new(cell_rect((x, 0)).center().x, area.top() + 11.0),
                 Align2::CENTER_CENTER,
-                axis(columns, x),
+                columns.cell(x),
                 font.clone(),
                 axis_color,
             );
@@ -311,8 +494,8 @@ impl NeuralEditor {
         ui.label(match hovered {
             Some((x, y)) => format!(
                 "{} / {}   ·   Pixel {}   ·   Weight {:+.3}",
-                axis(rows, y),
-                axis(columns, x),
+                rows.cell(y),
+                columns.cell(x),
                 layer.pixel(x, y),
                 layer.weight(x, y),
             ),
@@ -324,8 +507,107 @@ impl NeuralEditor {
             self.drag_start = None;
         }
         if released && let Some((from, to)) = selection {
-            let (layer, value) = (self.layer, self.brush);
-            return self.edit(|document| document.layer_mut(layer).paint(from, to, value));
+            return self.set_pixels(from, to);
+        }
+        false
+    }
+
+    fn table(&mut self, ui: &mut egui::Ui) -> bool {
+        let axes = axes(self.document.layers()[self.layer].role());
+        self.weight_controls(ui, axes);
+        let (rows, columns) = axes;
+        let layer = &self.document.layers()[self.layer];
+        ui.weak("Select a cell, or Shift-click to extend the selection. Apply sets the selected pixels.");
+        let cell_width =
+            ((ui.available_width() - 68.0) / layer.width() as f32 - 4.0).clamp(44.0, 62.0);
+        let mut selection = self.table_selection;
+        egui::ScrollArea::horizontal()
+            .id_salt("weight table scroll")
+            .show(ui, |ui| {
+                egui::Grid::new(("weight table", self.layer))
+                    .spacing([4.0, 2.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label("");
+                        for x in 0..layer.width() {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(cell_width, 20.0),
+                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.strong(columns.cell(x));
+                                },
+                            );
+                        }
+                        ui.end_row();
+                        for y in 0..layer.height() {
+                            ui.strong(rows.cell(y));
+                            for x in 0..layer.width() {
+                                let pixel = layer.pixel(x, y);
+                                let selected = selection.is_some_and(|(a, b)| {
+                                    (a.0.min(b.0)..=a.0.max(b.0)).contains(&x)
+                                        && (a.1.min(b.1)..=a.1.max(b.1)).contains(&y)
+                                });
+                                let weight = (f64::from(pixel) - f64::from(NEUTRAL)) / 32.0;
+                                let label = if pixel == NEUTRAL {
+                                    "0".into()
+                                } else {
+                                    format!("{weight:+.3}")
+                                };
+                                let response = ui
+                                    .add_sized(
+                                        [cell_width, 21.0],
+                                        egui::Button::new(
+                                            egui::RichText::new(label).monospace().size(12.0),
+                                        )
+                                        .selected(selected),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{} {} / {} {}\nPixel {pixel} · Effective weight {:+.5}",
+                                        rows.label(),
+                                        rows.cell(y),
+                                        columns.label(),
+                                        columns.cell(x),
+                                        layer.weight(x, y)
+                                    ));
+                                #[cfg(test)]
+                                ui.interact(
+                                    response.rect,
+                                    egui::Id::new(("table test cell", (x, y))),
+                                    Sense::hover(),
+                                );
+                                if response.clicked() {
+                                    let cell = (x, y);
+                                    let anchor = selection
+                                        .filter(|_| ui.input(|i| i.modifiers.shift))
+                                        .map_or(cell, |(anchor, _)| anchor);
+                                    selection = Some((anchor, cell));
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.table_selection = selection;
+        let count = selection.map_or(0, |(a, b)| {
+            (1 + a.0.abs_diff(b.0)) * (1 + a.1.abs_diff(b.1))
+        });
+        let apply = ui
+            .horizontal(|ui| {
+                let response = ui.add_enabled(count > 0, egui::Button::new("Apply to selection"));
+                #[cfg(test)]
+                ui.interact(
+                    response.rect,
+                    egui::Id::new("table test apply"),
+                    Sense::hover(),
+                );
+                if count > 0 {
+                    ui.label(format!("{count} selected"));
+                }
+                response.clicked()
+            })
+            .inner;
+        if apply && let Some((from, to)) = selection {
+            return self.set_pixels(from, to);
         }
         false
     }
@@ -351,6 +633,10 @@ impl NeuralEditor {
                 || (prompt.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
                 self.refresh();
+                self.log(Interaction::Run {
+                    valid: self.preview.is_ok(),
+                    steps: self.steps,
+                });
             }
         });
         ui.label(format!("Alphabet  {ALPHABET}"));
@@ -422,6 +708,44 @@ impl NeuralEditor {
                 self.refresh();
             }
         });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Axis {
+    Previous,
+    Last,
+    Next,
+    Expert,
+    Hidden,
+}
+
+impl Axis {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Previous => "Previous symbol",
+            Self::Last => "Last symbol",
+            Self::Next => "Next symbol",
+            Self::Expert => "Expert",
+            Self::Hidden => "Hidden unit",
+        }
+    }
+
+    fn cell(self, index: usize) -> String {
+        match self {
+            Self::Expert => ['A', 'B'][index].to_string(),
+            Self::Hidden => (index + 1).to_string(),
+            _ => char::from(ALPHABET.as_bytes()[index]).to_string(),
+        }
+    }
+}
+
+fn axes(role: Role) -> (Axis, Axis) {
+    match role {
+        Role::Gate => (Axis::Previous, Axis::Expert),
+        Role::AIn | Role::BIn => (Axis::Last, Axis::Hidden),
+        Role::AOut | Role::BOut => (Axis::Hidden, Axis::Next),
+        Role::Attenuate => unreachable!("attenuation mask in a neural document"),
     }
 }
 

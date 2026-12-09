@@ -3,6 +3,7 @@
 mod edit_history;
 mod moe_ui;
 mod neural_ui;
+mod study_ui;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, StrokeKind, Vec2};
 use model_paint_studio::{
@@ -18,6 +19,7 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
+use study_ui::Study;
 
 const MINT: Color32 = Color32::from_rgb(125, 221, 195);
 type Request = (u64, [String; 2], Vec<u8>);
@@ -27,6 +29,7 @@ struct Studio {
     project: Project,
     neural: Option<NeuralEditor>,
     moe: Option<MoeEditor>,
+    study: Option<Study>,
     path: Option<PathBuf>,
     dirty: bool,
     strength: u8,
@@ -69,6 +72,7 @@ impl Studio {
             project: Project::default(),
             neural: Some(NeuralEditor::new(Document::example())),
             moe: None,
+            study: None,
             path: None,
             dirty: false,
             strength: 80,
@@ -542,6 +546,33 @@ impl Studio {
 
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(study) = &mut self.study {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                if study.close() {
+                    self.study = None;
+                    if self.may_leave() {
+                        self.allow_close = true;
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    }
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                return;
+            }
+            if !ctx.wants_keyboard_input() {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+                    study.undo();
+                }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) {
+                    study.redo();
+                }
+            }
+            if study.show(ctx) && study.close() {
+                self.study = None;
+            }
+            return;
+        }
         while let Ok((id, result)) = self.reply.try_recv() {
             if id == self.generation {
                 match result {
@@ -630,6 +661,9 @@ impl eframe::App for Studio {
                 if ui.button("Save as").clicked() {
                     self.save(true);
                 }
+                if self.neural.is_some() && ui.button("Study").clicked() {
+                    self.study = Some(Study::default());
+                }
                 ui.separator();
                 let (can_undo, can_redo) = match (&self.moe, &self.neural) {
                     (Some(moe), _) => (moe.can_undo(), moe.can_redo()),
@@ -683,19 +717,7 @@ impl eframe::App for Studio {
             return;
         }
         if let Some(neural) = &mut self.neural {
-            egui::SidePanel::right("neural layers")
-                .default_width(225.0)
-                .show(ctx, |ui| {
-                    self.dirty |= neural.layers(ui);
-                });
-            egui::CentralPanel::default().show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.dirty |= neural.canvas(ui);
-                    ui.add_space(8.0);
-                    ui.separator();
-                    neural.preview(ui);
-                });
-            });
+            self.dirty |= neural.show(ctx);
             return;
         }
         egui::SidePanel::right("layer stack")

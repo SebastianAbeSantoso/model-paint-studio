@@ -20,6 +20,14 @@ Neural files store the five rasters and their layer settings in the prototype's 
 
 The **Weight scale** control preserves the prototype's opacity field. Positive values rescale weights or logits. In exact arithmetic, positive scaling preserves hard routing and greedy choices. Floating-point rounding can break exact score ties. Zero scale and disabling a layer both zero its contribution.
 
+## Compare canvas and labeled table
+
+In a five-layer project, switch between **Canvas** and **Labeled table** above the editor. The table names each matrix axis and shows signed weights before layer scaling. Select a cell or Shift-click a second cell for a rectangle, choose a pixel value or a preset, and click **Apply to selection**. Both views edit the same pixels and share undo, live inference, layer controls, and project files.
+
+Choose **Study** to run four trials. Pick order A, B, C, or D to vary which view and task come first, then choose a local folder for the JSONL log. Each trial opens the same unedited example, fixes the editing view, and scores one-step routing and prediction on all 100 contexts. Scores distinguish target matches from preserved control contexts. Submit a trial before starting the next. The app keeps the current editor project open separately from the trials.
+
+Logging runs only inside a study session. Each session creates a new `model-paint-study-*.jsonl` file with schema `five-layer-canvas-table/1`. Each record has a session ID, sequence number, and elapsed time in milliseconds. Trial records identify the task and view. Interactions include pixel edits, layer settings, undo, redo, and explicit runs. Submissions include target and control counts. Leaving early records an aborted session. The log excludes names, prompt text, and generated text and is written locally.
+
 ## Paint and inspect
 
 Open [the saved head 2 fade](examples/head-2-fade.mps), or start with a blank project. Drag horizontally in one of the four head rows to fade from brush strength to zero. A click paints a single prediction step. Each stroke becomes a layer with mute, solo and opacity controls. Overlapping layers multiply their remaining gains, so two 50% attenuations leave 25% of the original head output. The canvas shows the combined attenuation.
