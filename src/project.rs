@@ -177,16 +177,20 @@ impl Project {
     }
     pub fn save(&self, path: &Path) -> Result<(), String> {
         self.check_prompts()?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let mut f = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-        serde_json::to_writer_pretty(&mut f, self).map_err(|e| e.to_string())?;
-        f.flush()
-            .and_then(|_| f.as_file().sync_all())
-            .map_err(|e| e.to_string())?;
-        f.persist(path).map_err(|e| e.to_string())?;
-        Ok(())
+        save_json(self, path)
     }
+}
+
+pub(crate) fn save_json<T: Serialize>(project: &T, path: &Path) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(&mut file, project).map_err(|e| e.to_string())?;
+    file.flush()
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
 }

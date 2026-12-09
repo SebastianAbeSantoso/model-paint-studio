@@ -1,10 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod neural_ui;
+
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, StrokeKind, Vec2};
 use model_paint_studio::{
+    neural::Document,
     project::{Edit, HEADS, Project, STEPS, Stroke},
     worker::{Pairs, Worker},
 };
+use neural_ui::NeuralEditor;
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
@@ -17,6 +21,7 @@ type Reply = (u64, Result<Pairs, String>);
 
 struct Studio {
     project: Project,
+    neural: Option<NeuralEditor>,
     path: Option<PathBuf>,
     dirty: bool,
     strength: u8,
@@ -57,6 +62,7 @@ impl Studio {
         });
         let mut s = Self {
             project: Project::default(),
+            neural: None,
             path: None,
             dirty: false,
             strength: 80,
@@ -105,6 +111,13 @@ impl Studio {
         }
     }
     fn undo(&mut self) {
+        if let Some(neural) = &mut self.neural {
+            if neural.can_undo() {
+                neural.undo();
+                self.dirty = true;
+            }
+            return;
+        }
         if self.project.can_undo() {
             self.project.undo();
             self.dirty = true;
@@ -112,6 +125,13 @@ impl Studio {
         }
     }
     fn redo(&mut self) {
+        if let Some(neural) = &mut self.neural {
+            if neural.can_redo() {
+                neural.redo();
+                self.dirty = true;
+            }
+            return;
+        }
         if self.project.can_redo() {
             self.project.redo();
             self.dirty = true;
@@ -120,18 +140,42 @@ impl Studio {
     }
     fn save(&mut self, choose: bool) -> bool {
         let existing = if choose { None } else { self.path.clone() };
-        let Some(p) = existing.or_else(|| {
+        let (extension, default_name) = if self.neural.is_some() {
+            ("paintmodel", "Neural.paintmodel")
+        } else {
+            ("mps", "attention.mps")
+        };
+        let Some(mut p) = existing.or_else(|| {
             rfd::FileDialog::new()
-                .add_filter("Model Paint", &["mps"])
-                .set_file_name("attention.mps")
+                .add_filter("Model Paint project", &[extension])
+                .set_file_name(default_name)
                 .save_file()
         }) else {
             return false;
         };
-        match self.project.save(&p) {
+        if self.neural.is_some() && p.extension().is_none() {
+            p.set_extension(extension);
+        }
+        if self.neural.is_some()
+            && !p
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        {
+            self.status = format!("Use the .{extension} file extension for this project.");
+            return false;
+        }
+        let result = match &self.neural {
+            Some(neural) => neural.document.save(&p),
+            None => self.project.save(&p),
+        };
+        match result {
             Ok(()) => {
                 self.path = Some(p);
                 self.dirty = false;
+                if self.neural.is_some() {
+                    self.status = "Neural project saved.".into();
+                }
                 true
             }
             Err(e) => {
@@ -156,9 +200,20 @@ impl Studio {
         }
     }
     fn open(&mut self, p: PathBuf) {
+        if p.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("paintmodel"))
+        {
+            match Document::open(&p) {
+                Ok(document) => self.open_neural(document, Some(p)),
+                Err(error) => self.status = format!("Open failed · {error}"),
+            }
+            return;
+        }
         match Project::open(&p) {
             Ok(project) => {
                 self.project = project;
+                self.neural = None;
                 self.path = Some(p);
                 self.dirty = false;
                 self.drag = None;
@@ -168,9 +223,19 @@ impl Studio {
             Err(e) => self.status = format!("Open failed: {e}"),
         }
     }
+    fn open_neural(&mut self, document: Document, path: Option<PathBuf>) {
+        self.neural = Some(NeuralEditor::new(document));
+        self.path = path;
+        self.dirty = false;
+        self.drag = None;
+        self.generation += 1;
+        self.outputs = None;
+        self.status = "Local neural inference · 420 weights · 2 experts".into();
+    }
+
     fn pick(&mut self) {
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter("Model Paint", &["mps"])
+            .add_filter("Model Paint projects", &["mps", "paintmodel"])
             .pick_file()
         {
             if self.may_leave() {
@@ -473,6 +538,12 @@ impl eframe::App for Studio {
             (egui::Key::Z, 2),
             (egui::Key::Y, 3),
         ] {
+            if self.neural.is_some()
+                && ctx.memory(|m| m.has_focus(egui::Id::new("neural prompt")))
+                && matches!(action, 2 | 3)
+            {
+                continue;
+            }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
                 match action {
                     0 => {
@@ -488,13 +559,32 @@ impl eframe::App for Studio {
             ui.horizontal(|ui| {
                 ui.heading("Model Paint");
                 ui.separator();
-                if ui.button("New").clicked() && self.may_leave() {
-                    self.project = Project::default();
-                    self.path = None;
-                    self.dirty = false;
-                    self.step = None;
-                    self.refresh();
-                }
+                ui.menu_button("New", |ui| {
+                    if ui.button("Attention project").clicked() {
+                        ui.close_menu();
+                        if self.may_leave() {
+                            self.neural = None;
+                            self.project = Project::default();
+                            self.path = None;
+                            self.dirty = false;
+                            self.drag = None;
+                            self.step = None;
+                            self.refresh();
+                        }
+                    }
+                    if ui.button("Blank neural project").clicked() {
+                        ui.close_menu();
+                        if self.may_leave() {
+                            self.open_neural(Document::blank(), None);
+                        }
+                    }
+                    if ui.button("Neural example").clicked() {
+                        ui.close_menu();
+                        if self.may_leave() {
+                            self.open_neural(Document::example(), None);
+                        }
+                    }
+                });
                 if ui.button("Open").clicked() {
                     self.pick();
                 }
@@ -505,19 +595,28 @@ impl eframe::App for Studio {
                     self.save(true);
                 }
                 ui.separator();
+                let (can_undo, can_redo) = match &self.neural {
+                    Some(neural) => (neural.can_undo(), neural.can_redo()),
+                    None => (self.project.can_undo(), self.project.can_redo()),
+                };
                 if ui
-                    .add_enabled(self.project.can_undo(), egui::Button::new("Undo"))
+                    .add_enabled(can_undo, egui::Button::new("Undo"))
                     .clicked()
                 {
                     self.undo();
                 }
                 if ui
-                    .add_enabled(self.project.can_redo(), egui::Button::new("Redo"))
+                    .add_enabled(can_redo, egui::Button::new("Redo"))
                     .clicked()
                 {
                     self.redo();
                 }
                 ui.separator();
+                ui.label(if self.neural.is_some() {
+                    "Neural"
+                } else {
+                    "Attention"
+                });
                 let name = self
                     .path
                     .as_deref()
@@ -528,6 +627,22 @@ impl eframe::App for Studio {
             })
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| ui.label(&self.status));
+        if let Some(neural) = &mut self.neural {
+            egui::SidePanel::right("neural layers")
+                .default_width(225.0)
+                .show(ctx, |ui| {
+                    self.dirty |= neural.layers(ui);
+                });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.dirty |= neural.canvas(ui);
+                    ui.add_space(8.0);
+                    ui.separator();
+                    neural.preview(ui);
+                });
+            });
+            return;
+        }
         egui::SidePanel::right("layer stack")
             .default_width(225.)
             .show(ctx, |ui| {
