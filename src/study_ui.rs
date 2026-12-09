@@ -1,13 +1,20 @@
 use crate::neural_ui::NeuralEditor;
 use eframe::egui;
 use model_paint_studio::{
-    neural::Document,
-    study::{Order, Score, Session, Trial},
+    neural::{ALPHABET, Document},
+    study::{Answer, Context, Order, RemixSpec, Score, Session, Stage, Trial, View},
 };
+use std::path::PathBuf;
 
 #[derive(Default)]
 pub struct Study {
     order: Order,
+    remix_mode: bool,
+    source: Option<PathBuf>,
+    spec: RemixSpec,
+    view: View,
+    guesses: Vec<Guess>,
+    remix_score: Option<Score>,
     session: Option<Session>,
     editor: Option<NeuralEditor>,
     results: Vec<(Trial, Score)>,
@@ -90,7 +97,9 @@ impl Study {
                 ui.colored_label(ui.visuals().error_fg_color, message);
             });
         }
-        if let Some(trial) = self.session.as_ref().and_then(Session::active_trial) {
+        if let Some((stage, _, _, _)) = self.session.as_ref().and_then(Session::remix) {
+            self.show_remix(ctx, stage);
+        } else if let Some(trial) = self.session.as_ref().and_then(Session::active_trial) {
             let mut submit = false;
             egui::TopBottomPanel::top("study task").show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -98,7 +107,11 @@ impl Study {
                     ui.separator();
                     ui.label(trial.view.label());
                     ui.separator();
-                    ui.heading(trial.task.title());
+                    ui.heading(format!(
+                        "{:?} · {:?} authoring",
+                        trial.task,
+                        trial.task.family()
+                    ));
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(trial.task.instructions());
@@ -136,9 +149,109 @@ impl Study {
         close
     }
 
+    fn show_remix(&mut self, ctx: &egui::Context, stage: Stage) {
+        if stage == Stage::Complete {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.heading("Remix complete");
+                if let Some(score) = self.remix_score {
+                    ui.label(format!(
+                        "Targets {}/{}    Preserved contexts {}/{}",
+                        score.target_matches,
+                        score.target_total,
+                        score.control_matches,
+                        score.control_total
+                    ));
+                    ui.label(format!(
+                        "Unseen {}/{}",
+                        score.unseen_score.correct, score.unseen_score.total
+                    ));
+                }
+                ui.label("The edited model and results are in the selected folder.");
+            });
+            return;
+        }
+        let mut submitted = false;
+        let (_, view, plan, _) = self
+            .session
+            .as_ref()
+            .and_then(Session::remix)
+            .expect("remix");
+        egui::TopBottomPanel::top("remix stage").show(ctx, |ui| {
+            ui.heading(match stage {
+                Stage::Comprehension => "1 of 3 · Read-only comprehension",
+                Stage::Prediction => "2 of 3 · Predict the consequences",
+                Stage::Execution => "3 of 3 · Edit the model",
+                Stage::Complete => unreachable!(),
+            });
+            ui.label(view.label());
+            if stage == Stage::Comprehension {
+                ui.label("Inspect the layers and visible probes. Predict the expert and next symbol for the locked contexts.");
+            } else {
+                ui.label(plan.instructions());
+            }
+            if stage == Stage::Execution {
+                submitted = ui.add_enabled(self.error.is_none(), egui::Button::new("Submit remix")).clicked();
+            }
+        });
+        if stage != Stage::Execution {
+            let contexts: Vec<_> = if stage == Stage::Comprehension {
+                plan.diagnostic().into_iter().collect()
+            } else {
+                plan.checks().into_iter().collect()
+            };
+            egui::SidePanel::left("locked contexts")
+                .default_width(218.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        submitted =
+                            answer_panel(ui, &contexts, &mut self.guesses, self.error.is_none());
+                    });
+                });
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.show(ctx);
+        }
+        self.flush();
+        if !submitted || self.error.is_some() {
+            return;
+        }
+        let session = self.session.as_mut().expect("remix");
+        let editor = self.editor.as_mut().expect("remix editor");
+        let result = match stage {
+            Stage::Comprehension => session
+                .submit_comprehension(answers(&self.guesses))
+                .map(|_| ()),
+            Stage::Prediction => session
+                .submit_prediction(answers(&self.guesses))
+                .map(|_| editor.unlock()),
+            Stage::Execution => session.submit_remix(&editor.document).map(|score| {
+                self.remix_score = Some(score);
+            }),
+            Stage::Complete => unreachable!(),
+        };
+        match result {
+            Ok(()) => {
+                self.guesses.clear();
+                if stage == Stage::Execution {
+                    self.editor = None;
+                }
+            }
+            Err(error) => self.error = Some(format!("Could not submit the remix stage · {error}")),
+        }
+    }
+
     fn setup(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.remix_mode, false, "Authoring");
+            ui.selectable_value(&mut self.remix_mode, true, "Blind remix");
+        });
+        ui.separator();
+        if self.remix_mode {
+            self.remix_setup(ui);
+            return;
+        }
         ui.heading("Compare editing views");
-        ui.label("Complete the same two tasks in each view. Every trial starts from the original five-layer example.");
+        ui.label("Build four models from blank weights. Each view gets one structured task and one interleaved task.");
         ui.add_space(8.0);
         egui::ComboBox::from_label("Trial order")
             .selected_text(self.order.label())
@@ -164,6 +277,51 @@ impl Study {
         }
     }
 
+    fn remix_setup(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Remix an anonymous model");
+        ui.label("Load an author artifact and choose the editing view and remix rule. Editing unlocks after both prediction stages.");
+        if ui.button("Open author artifact").clicked()
+            && let Some(source) = rfd::FileDialog::new()
+                .add_filter("Author model", &["paintmodel"])
+                .pick_file()
+        {
+            self.source = Some(source);
+        }
+        if let Some(source) = &self.source {
+            ui.label(source.file_name().unwrap_or_default().to_string_lossy());
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.view, View::Canvas, View::Canvas.label());
+            ui.selectable_value(&mut self.view, View::Table, View::Table.label());
+        });
+        egui::ComboBox::from_label("Remix rule")
+            .selected_text(self.spec.label())
+            .show_ui(ui, |ui| {
+                for spec in RemixSpec::ALL {
+                    ui.selectable_value(&mut self.spec, spec, spec.label());
+                }
+            });
+        if ui
+            .add_enabled(
+                self.source.is_some(),
+                egui::Button::new("Choose folder and start"),
+            )
+            .clicked()
+            && let (Some(source), Some(directory)) =
+                (&self.source, rfd::FileDialog::new().pick_folder())
+        {
+            match Session::start_remix(&directory, source, self.view, self.spec) {
+                Ok(session) => {
+                    let (_, view, _, document) = session.remix().expect("remix session");
+                    self.editor = Some(NeuralEditor::for_study(document.clone(), view, true));
+                    self.session = Some(session);
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(format!("Could not start the remix · {error}")),
+            }
+        }
+    }
+
     fn between_trials(&mut self, ui: &mut egui::Ui) {
         let session = self.session.as_mut().expect("session");
         let Some(trial) = session.next_trial() else {
@@ -172,16 +330,22 @@ impl Study {
             egui::Grid::new("study results")
                 .striped(true)
                 .show(ui, |ui| {
-                    for title in ["Trial", "View", "Task", "Targets", "Controls"] {
+                    for title in ["Trial", "View", "Task", "Visible", "Unseen"] {
                         ui.strong(title);
                     }
                     ui.end_row();
                     for (trial, score) in &self.results {
                         ui.label(trial.number.to_string());
                         ui.label(trial.view.label());
-                        ui.label(trial.task.title());
-                        ui.label(format!("{}/{}", score.target_matches, score.target_total));
-                        ui.label(format!("{}/{}", score.control_matches, score.control_total));
+                        ui.label(format!("{:?}", trial.task));
+                        ui.label(format!(
+                            "{}/{}",
+                            score.visible_score.correct, score.visible_score.total
+                        ));
+                        ui.label(format!(
+                            "{}/{}",
+                            score.unseen_score.correct, score.unseen_score.total
+                        ));
                         ui.end_row();
                     }
                 });
@@ -195,11 +359,73 @@ impl Study {
         if ui.button("Start trial").clicked() {
             match session.begin_trial() {
                 Ok(trial) => {
-                    self.editor = Some(NeuralEditor::for_trial(Document::example(), trial));
+                    self.editor = Some(NeuralEditor::for_study(
+                        Document::blank(),
+                        trial.view,
+                        false,
+                    ));
                     self.error = None;
                 }
                 Err(error) => self.error = Some(format!("Could not start the trial · {error}")),
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Guess {
+    expert: Option<char>,
+    next: Option<char>,
+}
+
+fn answers<const N: usize>(guesses: &[Guess]) -> [Answer; N] {
+    std::array::from_fn(|i| Answer {
+        expert: guesses[i].expert.expect("complete answer"),
+        next: guesses[i].next.expect("complete answer"),
+    })
+}
+
+fn answer_panel(
+    ui: &mut egui::Ui,
+    contexts: &[Context],
+    guesses: &mut Vec<Guess>,
+    enabled: bool,
+) -> bool {
+    guesses.resize(contexts.len(), Guess::default());
+    ui.heading("Locked contexts");
+    ui.label("Submit every prediction to continue.");
+    egui::Grid::new("remix predictions")
+        .striped(true)
+        .show(ui, |ui| {
+            for (slot, (context, guess)) in contexts.iter().zip(guesses.iter_mut()).enumerate() {
+                ui.monospace(context.text());
+                egui::ComboBox::from_id_salt(("expert", slot))
+                    .selected_text(
+                        guess
+                            .expert
+                            .map_or_else(|| "Expert".into(), |v| v.to_string()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for value in ['A', 'B'] {
+                            ui.selectable_value(&mut guess.expert, Some(value), value.to_string());
+                        }
+                    });
+                egui::ComboBox::from_id_salt(("symbol", slot))
+                    .selected_text(guess.next.map_or_else(|| "Next".into(), |v| v.to_string()))
+                    .show_ui(ui, |ui| {
+                        for value in ALPHABET.chars() {
+                            ui.selectable_value(&mut guess.next, Some(value), value.to_string());
+                        }
+                    });
+                ui.end_row();
+            }
+        });
+    ui.add_enabled(
+        enabled
+            && guesses
+                .iter()
+                .all(|guess| guess.expert.is_some() && guess.next.is_some()),
+        egui::Button::new("Submit predictions"),
+    )
+    .clicked()
 }

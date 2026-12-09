@@ -11,4 +11,5 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = { version = "=0.15.4" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
 tempfile = "3"

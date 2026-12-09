@@ -21,7 +21,7 @@ pub const PROMPT: &str = "At the ticket booth, Owen said, \"I feel so";
 const BACKEND: &str = "tinygemma4-moe/1";
 const SITE: &str = "model.layers.5.experts.down_proj";
 const MAX_FILE: u64 = 32_000_000;
-const EXAMPLE: &[u8] = include_bytes!("../examples/Tiny-Gemma.paintmodel");
+const EXAMPLE: &str = "Tiny-Gemma.paintmodel";
 
 #[derive(Clone)]
 pub struct Document {
@@ -80,7 +80,20 @@ impl PaintModel {
 
 impl Document {
     pub fn example() -> Result<Self, String> {
-        Self::from_json(EXAMPLE)
+        let current = std::env::current_dir().map_err(|error| error.to_string())?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let directory = executable.parent().unwrap_or(&current);
+        let roots = std::iter::once(current.as_path()).chain(directory.ancestors());
+        for root in roots {
+            for path in [root.join(EXAMPLE), root.join("examples").join(EXAMPLE)] {
+                if path.is_file() {
+                    return Self::open(&path);
+                }
+            }
+        }
+        Err(format!(
+            "Open {EXAMPLE} from the examples folder or place it beside the executable."
+        ))
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {

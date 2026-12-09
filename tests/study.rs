@@ -1,8 +1,12 @@
 use model_paint_studio::{
-    neural::{Document, Role},
-    study::{Interaction, Order, Session, Task, View},
+    neural::{ALPHABET, Document, Role},
+    study::{
+        CHECKS, DIAGNOSTICS, Family, Interaction, Order, RemixSpec, Session, Stage, Task, View,
+        contexts, visible_probes,
+    },
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
 fn records(path: &Path) -> Vec<Value> {
@@ -13,131 +17,226 @@ fn records(path: &Path) -> Vec<Value> {
         .collect()
 }
 
+fn author(task: Task) -> Document {
+    let mut document = Document::blank();
+    let (group, a, b) = task.rule();
+    for (row, token) in ALPHABET.chars().enumerate() {
+        let expert = usize::from(!group.contains(token));
+        document
+            .layer_mut(0)
+            .paint((expert, row), (expert, row), 224);
+        for (input, output, shift) in [(1, 2, a), (3, 4, b)] {
+            let column = (row as i8 + shift).rem_euclid(10) as usize;
+            document.layer_mut(input).paint((row, row), (row, row), 224);
+            document
+                .layer_mut(output)
+                .paint((column, row), (column, row), 224);
+        }
+    }
+    document
+}
+
 #[test]
-fn orders_pair_each_task_with_both_views() {
-    assert_eq!(Order::A.trials()[0].view, View::Canvas);
-    assert_eq!(Order::B.trials()[0].view, View::Table);
-    assert_eq!(Order::C.trials()[0].task, Task::PredictI);
-    assert_eq!(Order::D.trials()[0].task, Task::PredictI);
+fn all_orders_balance_position_view_family_and_variant() {
+    assert_eq!(Order::ALL.len(), 8);
     for order in Order::ALL {
         let trials = order.trials();
-        for task in [Task::RouteB, Task::PredictI] {
-            for view in [View::Canvas, View::Table] {
+        for task in Task::ALL {
+            assert_eq!(trials.iter().filter(|t| t.task == task).count(), 1);
+        }
+        for view in [View::Canvas, View::Table] {
+            for family in [Family::Structured, Family::Unstructured] {
                 assert_eq!(
                     trials
                         .iter()
-                        .filter(|t| t.task == task && t.view == view)
+                        .filter(|t| t.view == view && t.task.family() == family)
                         .count(),
                     1
                 );
             }
         }
     }
-}
-
-fn solve(task: Task, document: &mut Document) -> Interaction {
-    match task {
-        Task::RouteB => {
-            document.layer_mut(0).paint((1, 5), (1, 5), 128);
-            Interaction::SetPixels {
-                layer: Role::Gate,
-                from: (1, 5),
-                to: (1, 5),
-                pixel: 128,
-                changed_cells: 1,
-            }
+    for position in 0..4 {
+        let trials: Vec<_> = Order::ALL
+            .into_iter()
+            .map(|o| o.trials()[position])
+            .collect();
+        assert_eq!(trials.iter().filter(|t| t.view == View::Table).count(), 4);
+        assert_eq!(
+            trials
+                .iter()
+                .filter(|t| t.task.family() == Family::Structured)
+                .count(),
+            4
+        );
+        for task in Task::ALL {
+            assert_eq!(trials.iter().filter(|t| t.task == task).count(), 2);
         }
-        Task::PredictI => {
-            document.layer_mut(4).paint((2, 0), (2, 0), 255);
-            Interaction::SetPixels {
-                layer: Role::BOut,
-                from: (2, 0),
-                to: (2, 0),
-                pixel: 255,
-                changed_cells: 1,
-            }
-        }
+    }
+    for task in Task::ALL {
+        let table = Order::ALL
+            .into_iter()
+            .flat_map(Order::trials)
+            .filter(|t| t.task == task && t.view == View::Table)
+            .count();
+        assert_eq!(table, 4);
     }
 }
 
 #[test]
-fn paired_trials_log_actions_and_scores_and_only_finish_once() {
+fn grading_separates_every_visible_and_unseen_context() {
+    let probes = visible_probes();
+    assert_eq!(
+        probes
+            .iter()
+            .map(|c| c.index())
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        24
+    );
+    for task in Task::ALL {
+        let complete = task.score(&author(task));
+        assert_eq!(
+            (
+                complete.visible_score.correct,
+                complete.unseen_score.correct
+            ),
+            (24, 76)
+        );
+        let blank = task.score(&Document::blank());
+        assert_eq!(
+            (blank.visible_score.total, blank.unseen_score.total),
+            (24, 76)
+        );
+        assert!(!blank.passed());
+    }
+}
+
+#[test]
+fn author_handoff_keeps_artifact_hashes_and_remix_stages() {
     let dir = tempfile::tempdir().unwrap();
-    let mut session = Session::start(dir.path(), Order::D).unwrap();
-    assert!(session.interaction(&Interaction::Undo).is_err());
-    assert!(session.submit(&Document::example()).is_err());
+    let mut session = Session::start(dir.path(), Order::default()).unwrap();
+    assert!(session.submit(&Document::blank()).is_err());
     for number in 1..=4 {
         let trial = session.begin_trial().unwrap();
         assert_eq!(trial.number, number);
-        assert!(session.begin_trial().is_err());
-        let mut document = Document::example();
-        let initial = trial.task.score(&document);
-        assert_eq!(initial.target_matches, 0);
-        assert_eq!(initial.control_matches, initial.control_total);
         session
-            .interaction(&solve(trial.task, &mut document))
+            .interaction(&Interaction::Probe { slot: 1 })
             .unwrap();
-        session
-            .interaction(&Interaction::Run {
-                valid: true,
-                steps: 1,
-            })
-            .unwrap();
-        let score = session.submit(&document).unwrap();
-        assert!(score.passed());
-        assert_eq!(score.target_total + score.control_total, 100);
-        assert!(session.submit(&document).is_err());
+        assert!(
+            session
+                .interaction(&Interaction::Probe { slot: 25 })
+                .is_err()
+        );
+        assert!(session.submit(&author(trial.task)).unwrap().passed());
     }
     assert!(session.begin_trial().is_err());
-    session.abort().unwrap();
     let rows = records(session.path());
-    assert_eq!(rows.len(), 17);
-    assert_eq!(rows[0]["event"], "session_started");
-    assert_eq!(rows[0]["order"], "d");
-    for (i, row) in rows.iter().enumerate() {
-        assert_eq!(row["schema"], "five-layer-canvas-table/1");
-        assert_eq!(row["sequence"], i);
-        assert_eq!(row["session_id"], rows[0]["session_id"]);
-        assert!(row.get("prompt").is_none());
-        assert!(row.get("text").is_none());
-        if i > 0 {
-            assert!(row["elapsed_ms"].as_u64() >= rows[i - 1]["elapsed_ms"].as_u64());
-        }
+    assert_eq!(rows.len(), 13);
+    let export = &rows[3];
+    assert_eq!(export["task_family"], "structured");
+    let filename = export["artifact"]["filename"].as_str().unwrap();
+    let path = dir.path().join(filename);
+    let original = Document::open(&path).unwrap();
+    assert_eq!(original, author(Task::S1));
+    let digest = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
+    assert_eq!(export["artifact"]["sha256"], digest);
+    assert_eq!(rows[12]["session_complete"], true);
+
+    let mut remix =
+        Session::start_remix(dir.path(), &path, View::Table, RemixSpec::MoveToB).unwrap();
+    let (_, _, plan, _) = remix.remix().unwrap();
+    let diagnostic = plan.diagnostic();
+    let checks = plan.checks();
+    assert_eq!(diagnostic.len(), DIAGNOSTICS);
+    assert_eq!(checks.len(), CHECKS);
+    assert!(
+        diagnostic
+            .iter()
+            .chain(checks.iter())
+            .all(|c| !visible_probes().contains(c))
+    );
+    assert!(diagnostic.iter().all(|c| !checks.contains(c)));
+    assert_eq!(checks.iter().filter(|&&c| plan.expected(c).1).count(), 3);
+    assert!(
+        checks
+            .iter()
+            .any(|&c| plan.expected(c).0.expert != c.answer(&original).expert)
+    );
+    assert!(checks.iter().any(|&c| {
+        plan.expected(c).1 && plan.expected(c).0.expert == c.answer(&original).expert
+    }));
+    let understanding = diagnostic.map(|c| c.answer(&original));
+    let prediction = checks.map(|c| plan.expected(c).0);
+    assert!(remix.submit_prediction(prediction).is_err());
+    assert!(remix.submit_remix(&original).is_err());
+    assert!(remix.interaction(&Interaction::Undo).is_err());
+    assert_eq!(remix.submit_comprehension(understanding).unwrap(), 8);
+    assert_eq!(remix.remix().unwrap().0, Stage::Prediction);
+    assert!(remix.submit_comprehension(understanding).is_err());
+    assert!(remix.submit_remix(&original).is_err());
+    assert_eq!(remix.submit_prediction(prediction).unwrap(), 6);
+    assert_eq!(remix.remix().unwrap().0, Stage::Execution);
+    let mut edited = original.clone();
+    for row in 0..2 {
+        edited.layer_mut(0).paint((0, row), (0, row), 128);
+        edited.layer_mut(0).paint((1, row), (1, row), 224);
     }
-    assert_eq!(rows[2]["action"], "set_pixels");
-    assert_eq!(rows[2]["trial"]["view"], "table");
-    assert_eq!(rows[3]["action"], "run");
-    assert_eq!(rows[4]["score"]["target_matches"], 5);
-    assert_eq!(rows[4]["score"]["control_matches"], 95);
-    assert_eq!(rows[4]["session_complete"], false);
-    assert_eq!(rows[16]["session_complete"], true);
+    for row in 0..10 {
+        edited
+            .layer_mut(4)
+            .paint(((row + 9) % 10, row), ((row + 9) % 10, row), 128);
+        edited.layer_mut(4).paint((row, row), (row, row), 224);
+    }
+    let score = remix.submit_remix(&edited).unwrap();
+    assert!(score.passed());
+    assert_eq!((score.target_matches, score.control_matches), (70, 30));
+    assert_eq!(
+        score.unseen_target_matches + score.unseen_control_matches,
+        76
+    );
+    assert_eq!(remix.remix().unwrap().0, Stage::Complete);
+    let rows = records(remix.path());
+    assert_eq!(rows[0]["remix"]["artifact"]["sha256"], digest);
+    assert_eq!(rows[2]["comprehension_correct"], 8);
+    assert_eq!(rows[3]["prediction_correct"], 6);
+    let remixed_path = dir
+        .path()
+        .join(rows[4]["artifact"]["filename"].as_str().unwrap());
+    assert_eq!(Document::open(&remixed_path).unwrap(), edited);
+    assert_eq!(Document::open(&path).unwrap(), original);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["schema"], "five-layer-canvas-table/2");
+        assert_eq!(row["sequence"], i);
+        assert!(row.get("prompt").is_none() && row.get("text").is_none());
+    }
+
+    let blank = dir
+        .path()
+        .join("artifact-model-paint-study-123456789abc-t1.paintmodel");
+    Document::blank().save(&blank).unwrap();
+    assert!(Session::start_remix(dir.path(), &blank, View::Canvas, RemixSpec::MoveToB).is_err());
+    let wrong_name = dir.path().join("personal-resaved.paintmodel");
+    fs::copy(path, &wrong_name).unwrap();
+    assert!(
+        Session::start_remix(dir.path(), &wrong_name, View::Canvas, RemixSpec::MoveToA).is_err()
+    );
+    assert_eq!(contexts().count(), 100);
 }
 
 #[test]
-fn score_counts_spill_and_abort_keeps_an_independent_partial_log() {
+fn abort_preserves_partial_log_without_a_submission() {
     let dir = tempfile::tempdir().unwrap();
-    let mut first = Session::start(dir.path(), Order::A).unwrap();
-    let mut second = Session::start(dir.path(), Order::A).unwrap();
-    assert_ne!(first.path(), second.path());
-    let trial = first.begin_trial().unwrap();
-    let mut document = Document::example();
-    solve(trial.task, &mut document);
-    document.layer_mut(0).paint((1, 6), (1, 6), 128);
-    let score = first.submit(&document).unwrap();
-    assert_eq!(score.target_matches, 10);
-    assert_eq!(score.control_matches, 80);
-    assert!(!score.passed());
-    first.begin_trial().unwrap();
-    first.abort().unwrap();
-    first.abort().unwrap();
-    second.abort().unwrap();
-    let rows = records(first.path());
-    assert_eq!(rows.len(), 5);
-    assert_eq!(rows[4]["event"], "session_aborted");
-    assert_eq!(rows[4]["completed_trials"], 1);
-    assert_eq!(rows[4]["trial"]["number"], 2);
-    let rows = records(second.path());
-    assert_eq!(rows.len(), 2);
-    assert!(rows[1]["trial"].is_null());
-    assert!(rows[1]["trial_ms"].is_null());
+    let mut session = Session::start(dir.path(), Order::default()).unwrap();
+    session.begin_trial().unwrap();
+    session
+        .interaction(&Interaction::LayerSelected { layer: Role::Gate })
+        .unwrap();
+    session.abort().unwrap();
+    session.abort().unwrap();
+    assert!(session.next_trial().is_none());
+    let rows = records(session.path());
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[3]["event"], "session_aborted");
+    assert_eq!(rows[3]["completed_trials"], 0);
 }

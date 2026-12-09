@@ -2,14 +2,6 @@
 
 A standalone Rust desktop editor for painting model weights and attention-head attenuation. The five-layer neural canvas runs entirely in Rust. Tiny Gemma and attention previews use local Python workers embedded in the executable.
 
-## Paint Tiny Gemma MoE
-
-Choose **New → Tiny Gemma example** or open [Tiny-Gemma.paintmodel](examples/Tiny-Gemma.paintmodel). The file contains all 155 pretrained tensor rasters, the model configuration, tokenizer, and weight map. Rust edits and composes the two 192 × 128 masks. The local worker restores the packed weights and applies the resulting gains to the down projection of expert 0 in block 5. No separate checkpoint is needed.
-
-With the default prompt and ten steps, **Run** produces a continuation beginning “happy and excited.” Paint a rectangle on Brush A from (0, 0) through (47, 31) at brush value 191, or import [Exclamation-mask.png](examples/Exclamation-mask.png). Run again for a continuation beginning “happy!” Disable Brush A to restore the baseline. Save as `.paintmodel` and reopen to run the same edit. The two masks multiply their remaining gains, with a layer contributing `1 - (pixel / 255) × (opacity / 255)` when enabled. Undo and prompt settings are session state.
-
-The example is the prototype's lossless raster packing of the pinned MIT-licensed shibatch Tiny Gemma4 MoE Text 3M checkpoint. The spatial map comes from the two-behavior frozen-weight experiment. [Upstream model card](examples/Tiny-Gemma-MODEL-CARD.md) · [Map and experiment](research/expert-brush/two-behaviors-frozen)
-
 ## Paint neural weights
 
 The app opens the five-layer example by default. Enter `ba` and set generation to one step. The live preview produces `bae` through expert B. Select the **0** brush preset and paint the cell in row `b`, column `B` on the Router for `baa` through expert A. Save as `.paintmodel` and reopen to reproduce the edit. Inspect the first-step logits and hidden activations, or open **All contexts** for the 100 possible one-step predictions.
@@ -22,11 +14,21 @@ The **Weight scale** control preserves the prototype's opacity field. Positive v
 
 ## Compare canvas and labeled table
 
-In a five-layer project, switch between **Canvas** and **Labeled table** above the editor. The table names each matrix axis and shows signed weights before layer scaling. Select a cell or Shift-click a second cell for a rectangle, choose a pixel value or a preset, and click **Apply to selection**. Both views edit the same pixels and share undo, live inference, layer controls, and project files.
+In a five-layer project, switch between **Canvas** and **Labeled table** above the editor. The table shows signed weights before layer scaling. Drag or Shift-click to select a rectangle and press Enter or click **Apply to selection**. Double-click applies the current value to one cell. Right-click samples the cell's pixel.
 
-Choose **Study** to run four trials. Pick order A, B, C, or D to vary which view and task come first, then choose a local folder for the JSONL log. Each trial opens the same unedited example, fixes the editing view, and scores one-step routing and prediction on all 100 contexts. Scores distinguish target matches from preserved control contexts. Submit a trial before starting the next. The app keeps the current editor project open separately from the trials.
+Choose **Study → Authoring** for four blank-model trials. Each view gets one contiguous routing task and one interleaved routing task. Eight selectable orders vary the view order, the structure order, and which variant goes with each view. Each trial offers 24 fixed, one-step probes. Submission scores those 24 and the 76 held-out contexts separately. Assign orders evenly across a pilot cohort.
 
-Logging runs only inside a study session. Each session creates a new `model-paint-study-*.jsonl` file with schema `five-layer-canvas-table/1`. Each record has a session ID, sequence number, and elapsed time in milliseconds. Trial records identify the task and view. Interactions include pixel edits, layer settings, undo, redo, and explicit runs. Submissions include target and control counts. Leaving early records an aborted session. The log excludes names, prompt text, and generated text and is written locally.
+Each author trial exports an anonymous `.paintmodel` with its filename, SHA-256 and task family recorded in the local JSONL. For a two-person handoff, give the remixer only the exported model file, keeping the original filename. In **Study → Blind remix**, choose the artifact, view and remix rule. The app first collects eight read-only comprehension answers, then reveals the exact remix instructions and collects six pre-edit answers. Editing unlocks after both submissions. The final score includes changed and preserved contexts, and the edited model is saved alongside the log.
+
+Study files use schema `five-layer-canvas-table/2`. The log records elapsed time, task/view assignments, probe slots, edit actions, artifact hashes and scores. It excludes names, raw prompts, participant answers and generated text. Each session writes to a new JSONL in the selected local folder.
+
+## Paint Tiny Gemma MoE
+
+Choose **New → Tiny Gemma example** or open [Tiny-Gemma.paintmodel](examples/Tiny-Gemma.paintmodel). If you distribute the executable on its own, place the example beside it or open the file directly. The file contains all 155 pretrained tensor rasters, the model configuration, tokenizer, and weight map. Rust edits and composes the two 192 × 128 masks. The local worker restores the packed weights and applies the resulting gains to the down projection of expert 0 in block 5. No separate checkpoint is needed.
+
+With the default prompt and ten steps, **Run** produces a continuation beginning “happy and excited.” Paint a rectangle on Brush A from (0, 0) through (47, 31) at brush value 191, or import [Exclamation-mask.png](examples/Exclamation-mask.png). Run again for a continuation beginning “happy!” Disable Brush A to restore the baseline. Save as `.paintmodel` and reopen to run the same edit. The two masks multiply their remaining gains, with a layer contributing `1 - (pixel / 255) × (opacity / 255)` when enabled. Undo and prompt settings are session state.
+
+The example is the prototype's lossless raster packing of the pinned MIT-licensed shibatch Tiny Gemma4 MoE Text 3M checkpoint. The spatial map comes from the two-behavior frozen-weight experiment. [Upstream model card](examples/Tiny-Gemma-MODEL-CARD.md) · [Map and experiment](research/expert-brush/two-behaviors-frozen)
 
 ## Paint and inspect
 

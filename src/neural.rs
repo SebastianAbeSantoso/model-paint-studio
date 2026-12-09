@@ -163,12 +163,7 @@ impl Document {
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let mut json = Vec::new();
-        file.take(MAX_FILE_SIZE + 1)
-            .read_to_end(&mut json)
-            .map_err(|e| e.to_string())?;
-        Self::from_json(&json)
+        Self::from_json(&read_document(path)?)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -229,6 +224,18 @@ impl Document {
             best,
         )
     }
+}
+
+pub(crate) fn read_document(path: &Path) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut json = Vec::new();
+    file.take(MAX_FILE_SIZE + 1)
+        .read_to_end(&mut json)
+        .map_err(|e| e.to_string())?;
+    if json.len() as u64 > MAX_FILE_SIZE {
+        return Err("Five-layer project is too large.".into());
+    }
+    Ok(json)
 }
 
 fn symbol_index(byte: u8) -> usize {

@@ -2,3 +2,6 @@
 /checkpoint/
 /.venv/
 __pycache__/
+model-paint-study-*.jsonl
+artifact-model-paint-study-*.paintmodel
+remix-model-paint-study-*.paintmodel
