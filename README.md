@@ -1,5 +1,7 @@
 # Model Paint Studio
 
+**Status · Research concluded.** The editor and experiments are preserved as a reference. The pretrained-weight tests did not establish reliable two-behavior control through raster painting. The five-layer editor and its comparison study are usable, and the human pilot was left unrun. [Final findings](research/FINDINGS.md) · [Reproduction instructions](research/README.md)
+
 A standalone Rust desktop editor for painting model weights and attention-head attenuation. The five-layer neural canvas runs entirely in Rust. Tiny Gemma and attention previews use local Python workers embedded in the executable.
 
 ## Paint neural weights

@@ -1,5 +1,7 @@
 # Raster editing experiments
 
+For the conclusion, scope, and evidence behind the decision to stop, see the [final findings](FINDINGS.md).
+
 These experiments test whether raster position can give predictable control over model behavior. The editing runs use a single pinned Tiny Gemma MoE checkpoint. The codec benchmark uses a separate Tiny Diffusion Gemma checkpoint. [Editing checkpoint](https://huggingface.co/shibatch/tinygemma4moe3m/tree/1f5a65c91ae6212ddd2a5644920e10a66025eb37) · [Codec checkpoint](https://huggingface.co/shibatch/tinydiffusiongemmamoe4m/tree/d6573461d1017af37e442834c3885646fc7b292a)
 
 | Experiment | Held-out finding | Artifacts |
